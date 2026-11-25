@@ -106,7 +106,8 @@ parser.add_argument(
 parser.add_argument('--allegro-thumb-distal-mapping', choices=['sine', 'linear'], default='linear',
                     help='Allegro V5 direct only: linear maps MANUS DIP degrees 1:1 with joint limits (default); sine restores the previous thumb-tip curve.')
 parser.add_argument('--capture_root', type=str, default="snapgrasp")
-parser.add_argument('--name', type=str, required=True)
+parser.add_argument('--name', type=str,
+                    help='Initial capture name; optional with --dynamic-name.')
 parser.add_argument('--dynamic-name', action='store_true',
                     help='After each completed capture, ask for the name of the next capture (Enter keeps the current name).')
 tactile_group = parser.add_mutually_exclusive_group()
@@ -238,6 +239,8 @@ parser.add_argument(
     help="Keypoint scale for Allegro/Inspire DexPilot and Wuji. Default: 1.15.",
 )
 args = parser.parse_args()
+if not args.dynamic_name and not args.name:
+    parser.error('--name is required unless --dynamic-name is set.')
 if args.inspire_retarget == 'dexpilot':
     if not np.isfinite(args.inspire_thumb_bend_weight) or not 0 <= args.inspire_thumb_bend_weight <= 1:
         parser.error('--inspire-thumb-bend-weight must be finite and in [0, 1]')
@@ -301,19 +304,6 @@ allegro_realtime_visualization = (
     and args.hand in allegro_v5_hands
     and args.hand_side == 'right'
 )
-allegro_teleop_diagnostic_path = None
-if args.allegro_teleop_log is not None:
-    if args.hand not in allegro_v5_hands or args.hand_side != 'right':
-        parser.error('--allegro-teleop-log currently requires --hand allegro_v5 and --hand-side right.')
-    if args.allegro_teleop_log == 'auto':
-        diagnostic_name = datetime.now().strftime('allegro_teleop_%Y%m%d_%H%M%S.npz')
-        allegro_teleop_diagnostic_path = (
-            Path(shared_dir) / 'capture' / args.capture_root / args.name / diagnostic_name
-        )
-    else:
-        allegro_teleop_diagnostic_path = Path(args.allegro_teleop_log).expanduser()
-
-
 stop_event = Event()
 save_event = Event()
 exit_event = Event()
@@ -334,6 +324,41 @@ capture_keyboard.start()
 atexit.register(capture_keyboard.close)
 print("Keyboard control: c=start capture, s=stop capture, q=exit, y=grasp success, n=grasp fail")
 print("In keyboard_control mode, gesture states 2/3 do not control session start/stop/exit.")
+
+
+def request_capture_name(current_name, loop_callback=None):
+    while True:
+        entered = capture_keyboard.prompt_text(
+            f"Capture name [{current_name or 'required'}] (Enter keeps it):",
+            loop_callback=loop_callback,
+        )
+        if entered is None:
+            return None
+        name = entered.strip() or current_name
+        if not name or name in ('.', '..') or '\x00' in name or os.path.basename(name) != name:
+            print('Enter a nonempty single folder name without a path separator.')
+            continue
+        return name
+
+
+if args.dynamic_name:
+    args.name = request_capture_name(args.name)
+    if args.name is None:
+        parser.error('Terminal input closed before the initial capture name was entered.')
+
+allegro_teleop_diagnostic_path = None
+if args.allegro_teleop_log is not None:
+    if args.hand not in allegro_v5_hands or args.hand_side != 'right':
+        parser.error('--allegro-teleop-log currently requires --hand allegro_v5 and --hand-side right.')
+    if args.allegro_teleop_log == 'auto':
+        diagnostic_name = datetime.now().strftime('allegro_teleop_%Y%m%d_%H%M%S.npz')
+        allegro_teleop_diagnostic_path = (
+            Path(shared_dir) / 'capture' / args.capture_root / args.name / diagnostic_name
+        )
+    else:
+        allegro_teleop_diagnostic_path = Path(args.allegro_teleop_log).expanduser()
+
+
 
 unimanual_pedal = args.pedal and args.hand_side != "bimanual"
 pedal_state = MiddlePedalState() if args.pedal or args.hand_side == "bimanual" else None
@@ -601,25 +626,16 @@ try:
         if state == "exit":
             break
         if args.dynamic_name:
-            while True:
-                entered = capture_keyboard.prompt_text(
-                    f"Next capture name [{name}] (Enter keeps it):",
-                    loop_callback=refresh_guis,
-                )
-                if entered is None:
-                    exit_event.set()
-                    break
-                next_name = entered.strip() or name
-                if next_name in ('.', '..') or os.path.basename(next_name) != next_name:
-                    print('Enter a single folder name without a path separator.')
-                    continue
-                if next_name != name:
-                    name = next_name
-                    last_idx = int(find_latest_index(os.path.join(
-                        shared_dir, 'capture', args.capture_root, name,
-                    )))
-                print(f'Next capture: {name}, episode {last_idx + 1}')
+            next_name = request_capture_name(name, loop_callback=refresh_guis)
+            if next_name is None:
+                exit_event.set()
                 break
+            if next_name != name:
+                name = next_name
+                last_idx = int(find_latest_index(os.path.join(
+                    shared_dir, 'capture', args.capture_root, name,
+                )))
+            print(f'Next capture: {name}, episode {last_idx + 1}')
 except KeyboardInterrupt:
     exit_event.set()
 finally:
