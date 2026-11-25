@@ -107,6 +107,8 @@ parser.add_argument('--allegro-thumb-distal-mapping', choices=['sine', 'linear']
                     help='Allegro V5 direct only: linear maps MANUS DIP degrees 1:1 with joint limits (default); sine restores the previous thumb-tip curve.')
 parser.add_argument('--capture_root', type=str, default="snapgrasp")
 parser.add_argument('--name', type=str, required=True)
+parser.add_argument('--dynamic-name', action='store_true',
+                    help='After each completed capture, ask for the name of the next capture (Enter keeps the current name).')
 tactile_group = parser.add_mutually_exclusive_group()
 tactile_group.add_argument('--tactile', dest='tactile', action='store_true', default=None,
                            help='Record hand tactile data (default: enabled for Allegro V5).')
@@ -498,7 +500,7 @@ try:
 
         last_idx += 1
         print("Prepare to record new session:", name, "episode:", last_idx)
-        episode_rel_path = os.path.join("capture", args.capture_root, args.name, str(last_idx))
+        episode_rel_path = os.path.join("capture", args.capture_root, name, str(last_idx))
         episode_abs_path = os.path.join(shared_dir, episode_rel_path)
         # Match capture_hand.py: an idle-time 's' must not immediately stop
         # the next capture after 'c' is pressed.
@@ -598,6 +600,26 @@ try:
 
         if state == "exit":
             break
+        if args.dynamic_name:
+            while True:
+                entered = capture_keyboard.prompt_text(
+                    f"Next capture name [{name}] (Enter keeps it):",
+                    loop_callback=refresh_guis,
+                )
+                if entered is None:
+                    exit_event.set()
+                    break
+                next_name = entered.strip() or name
+                if next_name in ('.', '..') or os.path.basename(next_name) != next_name:
+                    print('Enter a single folder name without a path separator.')
+                    continue
+                if next_name != name:
+                    name = next_name
+                    last_idx = int(find_latest_index(os.path.join(
+                        shared_dir, 'capture', args.capture_root, name,
+                    )))
+                print(f'Next capture: {name}, episode {last_idx + 1}')
+                break
 except KeyboardInterrupt:
     exit_event.set()
 finally:

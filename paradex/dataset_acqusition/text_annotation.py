@@ -118,6 +118,24 @@ class CaptureKeyboard:
                 self.pending = None
 
 
+    def prompt_text(self, prompt, loop_callback=None):
+        """Read a terminal line through the existing capture keyboard reader."""
+        request = {'text': None, 'done': threading.Event(), 'accept_pedal': False}
+        with self.lock:
+            if self.closed:
+                return None
+            self.pending = request
+        self.output(prompt)
+        try:
+            while not request['done'].wait(0.05):
+                if loop_callback is not None:
+                    loop_callback()
+            return request['text']
+        finally:
+            with self.lock:
+                self.pending = None
+
+
 def save_annotation(episode_path, episode, text):
     folder = Path(episode_path)
     folder.mkdir(parents=True, exist_ok=True)
