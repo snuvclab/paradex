@@ -378,3 +378,24 @@ def test_inspire_calibration_root_is_forwarded(monkeypatch):
 @pytest.mark.parametrize("mode", ["manus", "dexpilot"])
 def test_original_inspire_modes_remain_selectable(monkeypatch, mode):
     assert _configure(monkeypatch, "--inspire-retarget", mode)["inspire_retarget"] == mode
+
+
+@pytest.mark.parametrize("hand", ["allegro_v5", "wuji", "wuji_direct", "wuji_hybrid",
+                                  "inspire", "inspire_dftp", "inspire_f1", "none"])
+def test_legacy_camera_and_pedal_contract(monkeypatch, hand):
+    cfg = _configure(monkeypatch, "--hand", hand, "--pedal", "--camera=preview",
+                     "--no-timestamp", "--vive-arm-smoothing-ms", "95", "--scale", "1.2")
+    assert cfg["arm"] == "xarm" and cfg["arm_kwargs"] == {"servo_api": "cartesian_aa"}
+    assert cfg["hand"] == (None if hand == "none" else hand)
+    assert cfg["tactile"] == (hand == "allegro_v5")
+    assert cfg["camera"] and not cfg["timestamp"]
+    assert cfg["hand_scale"] == 1.2 and cfg["vive_arm_smoothing_tau_s"] == 0.095
+    assert not cfg["require_left_control"]
+    assert cfg["teleop_control_mode"] == cfg["teleop_receiver_mode"] == "split"
+
+
+def test_explicit_disabled_side_and_arm_remain_off(monkeypatch):
+    cfg = _configure(monkeypatch, "--hand-side", "bimanual", "--hand", "wuji",
+                     "--hand_left", "none", "--arm", "none", "--no-camera")
+    assert cfg["hand_right"] == "wuji" and cfg["hand_left"] is None
+    assert cfg["arm"] is None and cfg["arm_kwargs"] is None and not cfg["camera"]
