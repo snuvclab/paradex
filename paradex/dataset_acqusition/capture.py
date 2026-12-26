@@ -4,6 +4,7 @@ import glob
 import subprocess
 import json
 import logging
+import threading
 from pathlib import Path
 import numpy as np
 import chime
@@ -58,7 +59,7 @@ class _AllegroTeleopDiagnosticLogger:
     compressed ``.npz`` file when the CaptureSession ends.
     """
 
-    FORMAT_VERSION = 1
+    FORMAT_VERSION = 2
 
     def __init__(self, path):
         self.path = Path(path)
@@ -134,6 +135,7 @@ class _AllegroTeleopDiagnosticLogger:
                 "controller_target": self._vector(controller_target, 16),
                 "feedback_qpos": self._vector(feedback.get("qpos"), 16),
                 "feedback_action": self._vector(feedback.get("action"), 16),
+                "feedback_published_action": self._vector(feedback.get("published_action"), 16),
                 "feedback_connected": bool(feedback.get("is_connected", False)),
                 "tactile": tactile,
             }
@@ -178,7 +180,9 @@ class _AllegroTeleopDiagnosticLogger:
                 "Each row is one hand.move() call. manus_transforms is the Right "
                 "frame actually consumed by retargeting (therefore VIVE-reparented "
                 "when VIVE is enabled). feedback_qpos is measured ROS feedback "
-                "sampled immediately before the command."
+                "sampled immediately before the command. feedback_action is the "
+                "Python requested target; feedback_published_action is the "
+                "last command actually published to the ROS driver."
             ),
         }
         np.savez_compressed(
@@ -203,6 +207,7 @@ class _AllegroTeleopDiagnosticLogger:
             controller_target=self._stack(samples, "controller_target", (16,)),
             feedback_qpos=self._stack(samples, "feedback_qpos", (16,)),
             feedback_action=self._stack(samples, "feedback_action", (16,)),
+            feedback_published_action=self._stack(samples, "feedback_published_action", (16,)),
             feedback_connected=np.asarray(
                 [sample["feedback_connected"] for sample in samples], dtype=bool
             ),
@@ -353,6 +358,50 @@ class _PoseCommandLimiter:
         return filtered_pose, translation_delta, rotation_delta_deg
 
 
+VIDEO_WARMUP_FRAMES = 5
+
+
+def _save_frame_report(raw, replies, monitor):
+    cameras = {}
+    warnings = []
+    for pc, reply in replies.items():
+        if not reply.get("cameras"):
+            warnings.append(f"{pc}: missing frame report")
+        for status in reply.get("cameras", []):
+            serial = status["name"]
+            cameras[serial] = dict(status, pc=pc)
+            if (not status["frame_count"] or status.get("warmup_skipped") != VIDEO_WARMUP_FRAMES
+                    or status.get("bad_buffers") or status.get("id_gaps")
+                    or status.get("first_saved") is None or status.get("first_received") is None
+                    or (status["first_saved"] - status["first_received"]) % 65535 != VIDEO_WARMUP_FRAMES):
+                warnings.append(f"{serial}: check startup IDs, skipped frames and receive errors")
+    counts = {x["frame_count"] for x in cameras.values()}
+    n = None
+    warmup_ids = []
+    if monitor is not None:
+        warmup_ids = list(map(int, monitor.warmup_ids))
+        hardware = np.load(raw / "timestamps/hardware_frame_id.npy", allow_pickle=False)
+        if (len(warmup_ids) != VIDEO_WARMUP_FRAMES or not len(hardware)
+                or np.any(np.diff(np.r_[warmup_ids, hardware[:1]]) % 65535 != 1)):
+            warnings.append("Timestamp warmup discontinuity")
+        if len(hardware) and any(c["first_saved"] != int(hardware[0]) for c in cameras.values()):
+            warnings.append("Hardware ID offsets differ across cameras. Check trigger alignment.")
+        ts = np.load(raw / "timestamps/timestamp.npy", allow_pickle=False)
+        ids = np.load(raw / "timestamps/frame_id.npy", allow_pickle=False)
+        n = len(ts)
+        if not n or len(ids) != n or not np.array_equal(ids, np.arange(1,n+1)) or not np.all(np.diff(ts)>0):
+            warnings.append("Timestamp or frame ID discontinuity")
+        counts.add(n)
+    if len(counts) != 1 or not cameras:
+        warnings.append("Camera and timestamp counts do not match or cameras missing")
+    report = dict(warmup_frames=VIDEO_WARMUP_FRAMES, warmup_ids=warmup_ids, timestamp_count=n, cameras=cameras, warnings=warnings)
+    (raw / "frame_sync.json").write_text(json.dumps(report, indent=2))
+    if warnings:
+        print("[WARNING] Frame sync review:", warnings, flush=True)
+    else:
+        print(f"[Sync] {len(cameras)} cameras, {next(iter(counts))} frames after warmup", flush=True)
+
+
 class CaptureSession():
     def __init__(
         self,
@@ -395,6 +444,8 @@ class CaptureSession():
         teleop_receiver_mode="split",
         teleop_control_mode="split",
         allegro_thumb_distal_mapping="linear",
+        allegro_calibration=None,
+        inspire_calibration=None,
     ):
         if teleop_control_mode not in ("split", "shared"):
             raise ValueError("teleop_control_mode must be split or shared")
@@ -423,13 +474,13 @@ class CaptureSession():
             raise ValueError("No teleop input: --hand None requires VIVE wrist tracking (remove --no-vive).")
         if allegro_thumb_distal_mapping not in ("sine", "linear"):
             raise ValueError("allegro_thumb_distal_mapping must be sine or linear")
-        if allegro_retarget not in ("direct", "dexpilot", "legacy-0818"):
-            raise ValueError("allegro_retarget must be direct, dexpilot or legacy-0818")
-        if allegro_retarget == "dexpilot" and (
+        if allegro_retarget not in ("direct", "calibrated", "dexpilot", "legacy-0818"):
+            raise ValueError("allegro_retarget must be direct, calibrated, dexpilot or legacy-0818")
+        if allegro_retarget in ("dexpilot", "calibrated") and (
             (hand_side == "left" and hand == "allegro_v5")
             or (hand_side == "bimanual" and (hand_left or hand) == "allegro_v5")
         ):
-            raise ValueError("Allegro V5 DexPilot currently supports the right hand only")
+            raise ValueError(f"Allegro V5 {allegro_retarget} currently supports the right hand only")
 
         if teleop == "vive" and use_vive and hand_side == "left":
             raise ValueError(
@@ -610,10 +661,12 @@ class CaptureSession():
                     hand_name_right=self.hand_name_right,
                     hand_scale=hand_scale,
                     inspire_retarget=inspire_retarget,
+                    inspire_calibration=inspire_calibration,
                     inspire_thumb_bend_weight=inspire_thumb_bend_weight,
                     inspire_thumb_full_bend_deg=inspire_thumb_full_bend_deg,
                     allegro_retarget=allegro_retarget,
                     allegro_thumb_distal_mapping=allegro_thumb_distal_mapping,
+                    allegro_calibration=allegro_calibration,
                     teleop_name=teleop,
                 )
                 self.state_extractor = HandStateExtractor()
@@ -637,6 +690,7 @@ class CaptureSession():
         self._camera_capture_started = False
         self._timestamp_monitor_started = False
         self._sync_generator_started = False
+        self._camera_boundary_lock = threading.Lock()
         if self.profile_startup:
             print(f"[startup] session initialized in {time.monotonic() - startup_started:.3f}s", flush=True)
 
@@ -678,10 +732,16 @@ class CaptureSession():
         self.timestamp_monitor = timestamp_monitor
 
     def start(self, save_path): # Start recording on all sensors
+        preflight = getattr(self.camera, "preflight", None)
+        health = preflight() if preflight else None
         print("Starting new capture session, saving to:", save_path)
         self.save_path = save_path
         os.makedirs(os.path.join(shared_dir, save_path, "raw"), exist_ok=True)
 
+        if health:
+            (Path(shared_dir) / save_path / "raw/camera_preflight.json").write_text(
+                json.dumps(health, indent=2)
+            )
         if self.human_tactile is not None:
             self.human_tactile.start(os.path.join(shared_dir, save_path, "raw", "human_tactile"))
         
@@ -709,22 +769,26 @@ class CaptureSession():
                 # Preserve the original Paradex synchronization contract:
                 # every camera is configured, armed and acquiring before the
                 # first UTG edge is emitted.
-                self.camera.start("video", True, os.path.join(save_path, "raw"))
+                self.camera.start("video", True, os.path.join(save_path, "raw"), warmup_frames=VIDEO_WARMUP_FRAMES)
                 self._camera_capture_started = True
                 if self.timestamp_monitor is not None:
-                    self.timestamp_monitor.start(os.path.join(shared_dir, save_path, "raw", "timestamps"))
+                    self.timestamp_monitor.start(os.path.join(shared_dir, save_path, "raw", "timestamps"), warmup_frames=VIDEO_WARMUP_FRAMES)
                     self._timestamp_monitor_started = True
-                self.sync_generator.start(fps=30)
-                self._sync_generator_started = True
+                with self._camera_boundary_lock:
+                    self.sync_generator.start(fps=30)
+                    self._sync_generator_started = True
                 self.camera.validate(timeout=10.0)
+                # A stop press during camera startup must still freeze the
+                # frame boundary before start() returns to the teleop loop.
+                stop_event = self.events.get("stop") if self.events is not None else None
+                if stop_event is not None and stop_event.is_set():
+                    self.freeze_recording_boundary()
             except Exception:
                 try:
                     # Freeze the shared frame boundary before tearing down any
                     # receiver. Direct Aravis streams do not need trigger
                     # pulses for EOS/finalization.
-                    if self._sync_generator_started:
-                        self.sync_generator.stop()
-                        self._sync_generator_started = False
+                    self.freeze_recording_boundary()
                     try:
                         if self._timestamp_monitor_started and self.timestamp_monitor is not None:
                             self.timestamp_monitor.stop()
@@ -744,7 +808,21 @@ class CaptureSession():
             )
         
         
+    def freeze_recording_boundary(self):
+        """Stop shared camera trigger pulses as soon as capture stop is pressed."""
+        if self.camera is None:
+            return
+        with self._camera_boundary_lock:
+            if self._sync_generator_started:
+                self.sync_generator.stop()
+                self._sync_generator_started = False
+                print("Camera frame boundary frozen at stop input.", flush=True)
+
     def stop(self):
+        # Robot/teleop writers and camera EOS may take seconds; freeze the
+        # video frame boundary before any of that work begins.
+        self.freeze_recording_boundary()
+        camera_stop_error = None
         if self.arm is not None:
             self.arm.stop()
         if self.arm_left is not None:
@@ -772,36 +850,48 @@ class CaptureSession():
             try:
                 if self._camera_capture_started:
                     print("Stopping camera and saving calibration data...")
+                    camera_stop_started = time.monotonic()
                     # UTG is the shared clock. Stop it first so every camera
                     # sees the same final trigger edge. The old aravissrc path
                     # needed pulses during teardown; the direct Aravis/appsrc
                     # backend does not.
-                    if self._sync_generator_started:
-                        self.sync_generator.stop()
-                        self._sync_generator_started = False
                     try:
                         if self._timestamp_monitor_started and self.timestamp_monitor is not None:
                             self.timestamp_monitor.stop()
                             self._timestamp_monitor_started = False
                     finally:
-                        self.camera.stop()
-                        self._camera_capture_started = False
-                    print("Camera stopped.")
+                        try:
+                            replies = self.camera.stop()
+                            if replies:
+                                try:
+                                    _save_frame_report(Path(shared_dir) / self.save_path / "raw",
+                                                       replies, self.timestamp_monitor)
+                                except Exception as error:
+                                    print(f"[WARNING] Frame sync check failed: {error}", flush=True)
+                        except Exception as exc:
+                            camera_stop_error = exc
+                        finally:
+                            self._camera_capture_started = False
+                    if camera_stop_error is None:
+                        print("Camera stopped in {:.3f}s.".format(time.monotonic() - camera_stop_started), flush=True)
 
+                    calibration_save_started = time.monotonic()
                     save_current_camparam(os.path.join(shared_dir, self.save_path))
                     if self.arm is not None or self.arm_left is not None or self.arm_right is not None:
                         if self.arm_name == "xarm":
                             save_current_C2R(os.path.join(shared_dir, self.save_path))
                         elif self.arm_name == "openarm":
                             save_current_C2R(os.path.join(shared_dir, self.save_path), arm="openarm")
+                    print("Camera calibration copied in {:.3f}s.".format(
+                        time.monotonic() - calibration_save_started), flush=True)
             finally:
-                if self._sync_generator_started:
-                    self.sync_generator.stop()
-                    self._sync_generator_started = False
+                self.freeze_recording_boundary()
 
         if self.realsense is not None:
             self.realsense.stop()
         self.save_path = None
+        if camera_stop_error is not None:
+            raise camera_stop_error
 
     def end(self):
         retargetor = getattr(self, "retargetor", None)
@@ -928,6 +1018,14 @@ class CaptureSession():
                 raise ValueError("unimanual_state_provider requires a single hand.")
             if not callable(unimanual_state_provider):
                 raise ValueError("unimanual_state_provider must be callable.")
+
+        pedal_provider = bimanual_state_provider or unimanual_state_provider
+        if pedal_provider is not None:
+            for hand in (getattr(self, "hand", None), getattr(self, "hand_left", None),
+                         getattr(self, "hand_right", None)):
+                set_pedal = getattr(hand, "set_pedal_provider", None)
+                if set_pedal is not None:
+                    set_pedal(pedal_provider)
 
         if session_events is None:
             session_events = self.events

@@ -25,7 +25,7 @@ def find_latest_directory(directory):
 
 def find_latest_index(directory):
     """
-    Get the latest directory in the specified directory.
+    Get the largest numbered subdirectory, ignoring files and other names.
 
     Parameters:
     - directory: Directory containing timestamped directories.
@@ -36,13 +36,10 @@ def find_latest_index(directory):
     if not os.path.exists(directory):
         return -1
     
-    dirs = [d for d in os.listdir(directory)] 
-
-    if not dirs:
-        return -1
-        
-    latest_dir = max(dirs, key=int)    
-    return latest_dir
+    with os.scandir(directory) as entries:
+        numbered_dirs = [entry.name for entry in entries
+                         if entry.is_dir() and entry.name.isdecimal()]
+    return max(numbered_dirs, key=int) if numbered_dirs else -1
 
 def is_image_file(file):
     return file.endswith(".png") or file.endswith(".jpg") or file.endswith(".jpeg")

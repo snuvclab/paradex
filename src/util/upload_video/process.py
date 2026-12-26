@@ -1,146 +1,328 @@
-"""
-Main PC에서 실행: Worker PC들의 진행상황을 수집하고 웹으로 표시
-"""
+"""Paradex capture queue. Opening the dashboard only inventories SSDs."""
 
-from flask import Flask, render_template, jsonify
-from flask_socketio import SocketIO
+import argparse
+from queue_store import QueueStore
+import hashlib
+import json
+import logging
+from pathlib import Path
+import subprocess
+import threading
 import time
-from threading import Thread
-import os
+import uuid
 
-from paradex.io.capture_pc.data_sender import DataCollector
-from paradex.io.capture_pc.ssh import run_script
+from flask import Flask, abort, jsonify, render_template, request
+from werkzeug.serving import make_server
 
-class VideoProgressMonitor:
-    """비디오 처리 진행상황 웹 모니터"""
-    
-    def __init__(self, web_port=8080, zmq_port=1234):
-        self.web_port = web_port
-        self.zmq_port = zmq_port
-        
-        # Flask 앱
-        self.app = Flask(__name__)
-        self.app.config['SECRET_KEY'] = 'video_monitor_secret'
-        self.socketio = SocketIO(
-            self.app, 
-            cors_allowed_origins="*",
-            async_mode='threading'
+app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 2**20
+PCS = ["capture%d" % n for n in (12, 13, 14, 15, 16, 18)]
+SCRIPT = Path(__file__).with_name("capture_worker.py").read_text()
+lock = threading.RLock()
+inventory = {}
+queue = []
+store = None
+
+
+def transition(item, status, message=""):
+    updated = dict(item, status=status, message=message)
+    if status in ("done", "failed"):
+        updated.pop("files", None)
+    if store:
+        store.save([updated])
+    item.clear()
+    item.update(updated)
+
+
+refresh = {pc: threading.Event() for pc in PCS}
+wake = {pc: threading.Event() for pc in PCS}
+allowed = {"127.0.0.1", "100.120.27.53"}
+hosts = set()
+
+
+def remote(pc, action, files=None):
+    if pc not in PCS:
+        raise ValueError("Unknown host")
+    script = SCRIPT + "\nprint(json.dumps(dispatch(%r, %r)))\n" % (action, files)
+    proc = subprocess.run(
+        [
+            "ssh",
+            "-T",
+            "-oBatchMode=yes",
+            "-oConnectTimeout=5",
+            "-oServerAliveInterval=15",
+            "-oServerAliveCountMax=3",
+            pc,
+            "~/anaconda3/envs/flir_env/bin/python -B -",
+        ],
+        input=script,
+        capture_output=True,
+        text=True,
+        timeout=45 if action == "scan" else None,
+    )
+    if proc.returncode:
+        raise RuntimeError(proc.stderr.strip()[-450:] or "SSH connection interrupted")
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def rows(pc, data):
+    groups = {}
+    errors = data.pop("errors", {})
+    active = (data["progress"] or {}).get("active", {})
+    for key, sig in sorted(data.pop("files").items()):
+        disk, path = key.split("/", 1)
+        folder = path.rsplit("/", 3)[0]
+        r = groups.setdefault(
+            (disk, folder),
+            dict(
+                pc=pc,
+                disk=disk,
+                path=folder,
+                files={},
+                size=0,
+                mtime=0,
+                active=[],
+                issues=[],
+            ),
         )
-        
-        # DataCollector 초기화
-        self.collector = DataCollector(port=zmq_port)
-        
-        # 라우트 설정
-        self.setup_routes()
-        self.setup_socketio()
-        
-    def setup_routes(self):
-        """Flask 라우트 설정"""
-        
-        @self.app.route('/')
-        def index():
-            return render_template('video_monitor.html')
-        
-        @self.app.route('/api/progress')
-        def get_progress():
-            """현재 진행상황 API"""
-            data = self.collector.get_data()
-            
-            # 통계 계산
-            total_videos = len(data)
-            completed = sum(1 for v in data.values() if v.get('status') == 'completed')
-            processing = sum(1 for v in data.values() if v.get('status') == 'processing')
-            failed = sum(1 for v in data.values() if v.get('status') == 'failed')
-            
-            total_progress = sum(v.get('progress', 0) for v in data.values())
-            avg_progress = total_progress / total_videos if total_videos > 0 else 0
-            
-            return jsonify({
-                'videos': data,
-                'summary': {
-                    'total': total_videos,
-                    'completed': completed,
-                    'processing': processing,
-                    'failed': failed,
-                    'avg_progress': avg_progress
-                }
-            })
-    
-    def setup_socketio(self):
-        """SocketIO 이벤트 설정"""
-        
-        @self.socketio.on('connect')
-        def handle_connect():
-            print('Client connected')
-            # 초기 데이터 전송
-            data = self.collector.get_data()
-            self.socketio.emit('initial_data', {'videos': data})
-        
-        @self.socketio.on('disconnect')
-        def handle_disconnect():
-            print('Client disconnected')
-    
-    def update_loop(self):
-        """주기적으로 클라이언트에게 업데이트 전송"""
-        last_data = {}
-        
-        while True:
-            current_data = self.collector.get_data()
-            
-            # 변경된 데이터만 전송
-            changed = {}
-            for name, info in current_data.items():
-                if name not in last_data or last_data[name] != info:
-                    changed[name] = info
-            
-            if changed:
-                # 통계 계산
-                total_videos = len(current_data)
-                completed = sum(1 for v in current_data.values() if v.get('status') == 'completed')
-                processing = sum(1 for v in current_data.values() if v.get('status') == 'processing')
-                failed = sum(1 for v in current_data.values() if v.get('status') == 'failed')
-                
-                total_progress = sum(v.get('progress', 0) for v in current_data.values())
-                avg_progress = total_progress / total_videos if total_videos > 0 else 0
-                
-                self.socketio.emit('progress_update', {
-                    'videos': changed,
-                    'summary': {
-                        'total': total_videos,
-                        'completed': completed,
-                        'processing': processing,
-                        'failed': failed,
-                        'avg_progress': avg_progress
-                    }
-                })
-            
-            last_data = current_data.copy()
-            time.sleep(1.0)  # 1초마다 업데이트
-    
-    def start(self):
-        """모니터 시작"""
-        print(f"Starting Video Progress Monitor...")
-        print(f"Web interface: http://localhost:{self.web_port}")
-        print(f"ZMQ port: {self.zmq_port}")
-        
-        # Collector 시작
-        self.collector.start()
-        
-        # 업데이트 스레드 시작
-        update_thread = Thread(target=self.update_loop, daemon=True)
-        update_thread.start()
-        
-        # Flask 서버 시작
-        self.socketio.run(
-            self.app,
-            host='0.0.0.0',
-            port=self.web_port,
-            debug=False,
-            use_reloader=False
+        r["files"][key] = sig
+        r["size"] += sig[2]
+        r["mtime"] = max(r["mtime"], sig[3] / 1e9)
+        if key in errors:
+            r["issues"].append(Path(key).name + " · " + errors[key])
+        if key in active:
+            r["active"].append(active[key])
+    data["rows"] = []
+    for r in groups.values():
+        r["id"] = hashlib.sha256(
+            (pc + json.dumps(r["files"], sort_keys=True)).encode()
+        ).hexdigest()
+        r["recent"] = data["now"] - r["mtime"] < 60
+        data["rows"].append(r)
+    data["rows"].sort(key=lambda x: -x["mtime"])
+    if data["progress"]:
+        data["progress"].pop("active", None)
+    return data
+
+
+def monitor(pc):
+    while True:
+        refresh[pc].clear()
+        try:
+            data = rows(pc, remote(pc, "scan"))
+        except Exception as e:
+            data = dict(error=str(e), rows=[], disks={}, progress=None)
+        with lock:
+            inventory[pc] = data
+        wake[pc].set()
+        refresh[pc].wait(12)
+
+
+def worker(pc):
+    while True:
+        wake[pc].wait(15)
+        wake[pc].clear()
+        with lock:
+            item = next(
+                (q for q in queue if q["pc"] == pc and q["status"] == "waiting"), None
+            )
+            data = inventory.get(pc)
+            if not item:
+                continue
+            if not data or data.get("error") or data["progress"] is not None:
+                if item["action"] == "delete":
+                    transition(item, "failed", "PC 상태 변경으로 삭제 취소")
+                continue
+            transition(item, "running")
+        try:
+            result = remote(pc, item["action"], item["files"])
+        except Exception as exc:
+            result = dict(error=True, message=str(exc))
+        with lock:
+            if result.get("busy"):
+                transition(
+                    item,
+                    "waiting" if item["action"] == "upload" else "failed",
+                    "기존 작업이 실행 중입니다",
+                )
+            else:
+                transition(
+                    item, "failed" if result.get("error") else "done", result["message"]
+                )
+            # Retire old rows immediately, before the next scan.
+            data = inventory[pc]
+            data["rows"] = [r for r in data["rows"] if r["id"] not in item["ids"]]
+        refresh[pc].set()
+
+
+@app.before_request
+def restrict():
+    if request.remote_addr not in allowed or request.host not in hosts:
+        abort(403)
+    if request.method == "POST" and (
+        request.headers.get("X-Paradex") != "queue"
+        or not request.is_json
+        or request.headers.get("Origin") != "http://" + request.host
+    ):
+        abort(403)
+
+
+@app.after_request
+def headers(response):
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.get("/")
+def home():
+    return render_template("queue.html")
+
+
+@app.get("/api/state")
+def state():
+    with lock:
+        pcs = {}
+        for pc in PCS:
+            data = inventory.get(pc, dict(rows=[], disks={}, progress=None))
+            pcs[pc] = dict(
+                data,
+                rows=[
+                    dict(
+                        {k: v for k, v in r.items() if k != "files"},
+                        count=len(r["files"]),
+                    )
+                    for r in data["rows"]
+                ],
+            )
+        return jsonify(
+            pcs=pcs, queue=[{k: v for k, v in q.items() if k != "files"} for q in queue]
         )
+
+
+@app.post("/api/action")
+def action():
+    body = request.get_json()
+    op = body.get("action")
+    if op == "refresh":
+        for event in refresh.values():
+            event.set()
+        return jsonify(ok=True)
+    with lock:
+        if op == "cancel":
+            for item in queue:
+                if (
+                    item["id"] == body.get("id")
+                    and item["status"] == "waiting"
+                    and item["action"] == "upload"
+                ):
+                    if store:
+                        store.cancel(item)
+                    queue.remove(item)
+                    return jsonify(ok=True)
+            return jsonify(error="이미 시작된 작업입니다."), 409
+        ids = body.get("ids", [])
+        if op not in ("upload", "delete") or not ids or not isinstance(ids, list):
+            abort(400)
+        selected = {
+            r["id"]: r for d in inventory.values() for r in d["rows"] if r["id"] in ids
+        }
+        pending = {
+            i for q in queue if q["status"] in ("waiting", "running") for i in q["ids"]
+        }
+        occupied = {
+            (q["pc"], path)
+            for q in queue
+            if q["status"] in ("waiting", "running")
+            for path in q["paths"]
+        }
+        if any(
+            (r["pc"], r["disk"] + "/" + r["path"]) in occupied
+            for r in selected.values()
+        ):
+            return jsonify(error="이미 등록된 경로입니다."), 409
+        if len(selected) != len(ids) or pending.intersection(ids):
+            return (
+                jsonify(error="목록이 변경됐거나 이미 대기 중입니다. 다시 선택하세요."),
+                409,
+            )
+        if op == "delete" and body.get("confirm") != "DELETE " + str(len(ids)):
+            return jsonify(error="삭제 확인 문구를 확인하세요."), 400
+        batches = {}
+        for r in selected.values():
+            pc = r["pc"]
+            d = inventory[pc]
+            if r["active"] or r["recent"] or time.time() - d["now"] > 60:
+                return (
+                    jsonify(
+                        error="촬영·처리 중이거나 오래된 목록입니다. 갱신 후 다시 시도하세요."
+                    ),
+                    409,
+                )
+            if op == "delete" and (
+                d["progress"] is not None
+                or any(
+                    q["pc"] == pc and q["status"] in ("waiting", "running")
+                    for q in queue
+                )
+            ):
+                return jsonify(error=pc + " 작업이 끝난 후 삭제할 수 있습니다."), 409
+            batches.setdefault(pc, []).append(r)
+        added = []
+        for pc, group in batches.items():
+            added.append(
+                dict(
+                    id=uuid.uuid4().hex,
+                    pc=pc,
+                    action=op,
+                    status="waiting",
+                    ids=[r["id"] for r in group],
+                    size=sum(r["size"] for r in group),
+                    paths=[r["disk"] + "/" + r["path"] for r in group],
+                    files={k: v for r in group for k, v in r["files"].items()},
+                    message="",
+                )
+            )
+        if store:
+            store.save(added)
+        queue.extend(added)
+        for pc in batches:
+            wake[pc].set()
+        return jsonify(ok=True)
 
 
 if __name__ == "__main__":
-    run_script('python src/util/upload_video/client.py')
-    monitor = VideoProgressMonitor(web_port=8081, zmq_port=1234)
-    monitor.start()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8082)
+    parser.add_argument(
+        "--allow",
+        action="append",
+        default=[],
+        help="Additional allowed Tailscale client IP",
+    )
+    args = parser.parse_args()
+    allowed.update(args.allow)
+    addresses = ["127.0.0.1"]
+    try:
+        addresses.append(
+            subprocess.check_output(["tailscale", "ip", "-4"], text=True).split()[0]
+        )
+    except (OSError, subprocess.CalledProcessError, IndexError):
+        print("Tailscale unavailable, localhost only")
+    allowed.update(addresses)
+    hosts.update("%s:%d" % (ip, args.port) for ip in addresses + ["localhost"])
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)
+    servers = [make_server(ip, args.port, app, threaded=True) for ip in addresses]
+    store = QueueStore(Path.home() / ".local/state/paradex/upload-queue/jobs.sqlite3")
+    queue.extend(store.restore())
+    for pc in PCS:
+        for target in (monitor, worker):
+            threading.Thread(target=target, args=(pc,), daemon=True).start()
+    for server in servers[1:]:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(
+        "Paradex • " + "  ".join("http://%s:%d" % (ip, args.port) for ip in addresses),
+        flush=True,
+    )
+    servers[0].serve_forever()

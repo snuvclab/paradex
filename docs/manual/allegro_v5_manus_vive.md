@@ -1,4 +1,77 @@
-# Allegro V5 B + MANUS / VIVE DexPilot
+# Allegro V5 + MANUS / VIVE
+
+## 저장한 pose 보정 사용 (capture 기본값)
+
+`capture_robot.py`의 Allegro V5 기본 매핑은 `--allegro-retarget calibrated`이다.
+오른손 MANUS 입력을 보정 UI에서 저장한 7-anchor 모델로 변환한다.
+기본 파일은 `~/shared_data/retargeter_alignment/allegro/pinch_recalibration/anchors.json`이며,
+다른 파일은 `--allegro-calibration /path/to/anchors.json`으로 지정한다.
+캡처 시작 시 파일을 읽고 검증하며, 파일이 없거나 잘못되면 기존 매핑으로 자동 대체하지 않는다.
+보정을 다시 저장한 뒤에는 capture 프로세스를 재시작해야 반영된다.
+이 보정은 오른손 Allegro V5에만 적용되며, 양손 구성의 Inspire 매핑은 유지한다.
+Allegro 보정의 특징 추출·보간·저장 포즈 일치 판정에서는 새끼손가락을 제외한다.
+기존 보정 파일은 그대로 사용하며, 새 캡처의 새끼손가락 특징 자리는 형식 호환을 위해 0으로 채운다.
+
+원래 직접 매핑은 `--allegro-retarget direct`로 선택한다.
+`dexpilot`, `legacy-0818`도 별도 선택으로 유지한다.
+라이브러리 `CaptureSession`과 `Retargetor`를 직접 생성하는 호출자의 기본값은 기존 `direct`를 유지한다.
+
+`capture_robot.py`의 Allegro V5 관절 명령 속도는 기본 최대 **2.0 rad/s**로 제한한다.
+`--allegro-hand-speed 0.25` 또는 `--hand-speed 0.25`로 더 낮출 수 있다.
+처음 유효한 피드백을 받은 현재 자세에서 시작해 드라이버의 각 발행 주기에 제한을 적용한다.
+이는 `--allegro-command-rate-hz`의 목표 갱신 빈도와 별개이며, Inspire에는 적용되지 않는다.
+라이브러리 호출자는 `CaptureSession(allegro_hand_speed_rad_s=2.0)`로 명시적으로 설정할 수 있다.
+
+### 완전히 굽힌 포즈 주변의 반영
+
+`calibrated` 모드와 보정 UI에서는 주먹을 쥘 때 손가락별로 저장한 굽힘 목표를 더 강하게 반영한다.
+목표의 세 굽힘 관절 합을 비교해 검지·중지·약지가 함께 가장 많이 굽혀진 anchor를 찾는다.
+저장된 최소 MANUS 굽힘 입력에서 주먹 입력까지를 0~100%로 정규화한다.
+두 손가락 이상이 굽혀지면 주먹 의도 보정을 55~80% 구간에서 점차 켠다.
+각 손가락은 자신의 입력이 50%를 넘으면 목표 쪽으로 보정되며,
+주먹 의도 보정이 완전히 켜진 상태에서 검지 75%, 중지 85%, 약지 80%에 목표에 도달한다.
+한 손가락의 낮은 입력이 다른 손가락의 보정을 막지 않으며, 편 손가락을 강제로 접지는 않는다.
+저장 당시보다 더 세게 쥐어도 주먹 보정이 약해지지 않는다. 한 손가락 핀치는 기존 보간을 사용한다.
+엄지는 이 보정에서 제외하고 기존 보간을 유지한다. 저장 포즈의 정확한 재현과 관절 범위 제한도 유지한다.
+굽힘 특징이 없거나 주먹 의도가 없으면 기존 보간을 그대로 사용한다.
+UI/capture를 재시작하면 적용되며 보정 파일을 다시 저장할 필요는 없다.
+
+### 포즈 보정 중 실제 손에도 발행
+
+MANUS와 오른쪽 Allegro V5 드라이버가 실행 중인 환경에서:
+
+```bash
+python -m paradex.retargetor.experiment.allegro_pinch_calibration_ui --drive-hand
+```
+
+`--drive-hand`를 지정하면 `/right/allegroHand_0/joint_states`의 새 피드백을 확인한 뒤,
+화면에 표시한 목표를 `/right/allegroHand_0/joint_cmd`에도 발행한다.
+저장한 포즈 보기, 캡처 후 슬라이더 편집, 보정된 MANUS 실시간 미리보기가 모두 실제 손에 적용된다.
+캡처 없이 자세만 조정하려면 **Edit current pose without capture**를 누른 뒤 슬라이더를 움직인다.
+**Show selected saved target**으로 불러온 포즈도 바로 슬라이더 편집이 가능하다.
+이때 실시간 MANUS 추종은 멈추며, **Resume calibrated live preview**로 재개한다.
+이미 이 UI에서 캡처·저장한 포즈는 불러온 뒤 수정하고 다시 저장할 수 있다.
+기존 MANUS 캡처는 보존하고 Allegro 목표 자세만 갱신한다.
+MANUS 캡처가 없는 기본 anchor를 처음 저장할 때는 포즈 캡처가 필요하다.
+새 포즈는 **New pose name**에 이름을 입력하고 **New pose**를 누른다.
+선택된 새 포즈에서 MANUS 입력을 캡처하고 슬라이더로 Allegro 목표를 조정한 뒤
+**Save anchor and update preview**를 누르면 새 ID가 할당되어 저장된다.
+이름과 ID는 `session.json`, 보정 anchor는 `anchors.json`에 저장된다.
+UI를 다시 열어 **Pose to edit**에서 불러와 수정할 수 있다.
+사용자 추가 포즈는 선택한 뒤 **Confirm delete selected pose**를 체크하고
+**Delete selected pose**를 눌러 삭제한다. 저장된 포즈라면 `anchors.json`의
+보간 anchor와 `session.json`의 캡처·이름도 함께 제거된다.
+삭제 직후에는 현재 손 목표를 유지한다. 기본 제공 포즈는 삭제할 수 없다.
+`pose-000008`도 기존 포즈로 유지된다. capture 프로세스를 재시작하면 새 anchor가 보정에 사용된다.
+미리보기는 `~/shared_data/allegro_v5/xarm_allegro_v5_calibrated.urdf`에서
+Allegro 손 부분만 추출한 모델을 사용한다. 같은 폴더의 `xarm_allegro_v5_calibrated.state_mapping.json`에 있는
+표시용 gain/offset을 적용하며, 저장 값과 실물 손 명령은 원래 관절 라디안을 유지한다.
+현재 측정 자세에서 시작해 관절별 명령 속도를 기본 2.0 rad/s로 제한하며,
+`--hand-speed 0.25`처럼 실행 옵션으로 속도를 조절할 수 있다.
+피드백이 0.5초 이상 오래되면 발행을 일시 정지한다. 실제 손의 피드백이 편집 중인 목표를 덮어쓰지는 않는다.
+옵션을 생략하면 기존처럼 시뮬레이션만 실행한다. `q` 또는 Ctrl+C로 종료하면 이 UI의 발행도 종료된다.
+
+## DexPilot
 
 오른손 MANUS의 손끝 위치를 DexPilot으로 16개 Allegro V5 관절 각도로 변환한다.
 VIVE는 기존 `ViveManusROSReceiver`에서 손목 자세에 합성되고 xArm의 상대 이동을 제어한다.
@@ -88,7 +161,7 @@ python src/dataset_acquisition/hri/capture_robot.py \
 양손 모드에서는 함께 전달하는 왼손 목표의 갱신 제한도 해제된다. 이 옵션은
 매핑을 되돌리거나 실제 센서/통신/모터 지연을 제거하지 않으며, 기존 기본 동작은 유지한다.
 `--allegro-teleop-log`는 기존 진단 NPZ 기록을 활성화한다.
-기존 직접 각도 매핑은 `--allegro-retarget direct`로 선택하며 이것이 기본값이다.
+기존 직접 각도 매핑은 `--allegro-retarget direct`로 선택한다. capture 기본값은 저장한 보정을 쓰는 `calibrated`이다.
 
 ## 구현 및 검증
 
@@ -180,7 +253,7 @@ not a checkout of the entire historical capture stack.
 
 This selection replaces only `allegro_v5` retargeters. An Inspire hand in a
 mixed bimanual session keeps its configured mapping. It also works with
-`--no-vive`. The default remains `--allegro-retarget direct`; `dexpilot` stays
+`--no-vive`. The capture default is `--allegro-retarget calibrated`; `direct` and `dexpilot` stay
 available separately. The implementation and numeric fixtures are frozen
 from Git so runtime execution does not require Git history.
 
@@ -211,4 +284,5 @@ python -m paradex.retargetor.experiment.allegro_retargeter_alignment_ui \
 ```
 
 Capture and the simulation UI use linear mapping when the curve option is
-omitted. `--allegro-retarget direct` remains the default retargeter.
+omitted. The capture default is `--allegro-retarget calibrated`; select `direct`
+explicitly to use the raw mapping described in this section.

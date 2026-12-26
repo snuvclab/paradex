@@ -68,6 +68,7 @@ class CapturePcPreviewGui:
 
         self._readers = {}
         self._retry_after = {}
+        self._refresh_after = {}
         self._last_failure_log = {}
         self._last_images = {}
         self._display_lock = threading.Lock()
@@ -143,7 +144,16 @@ class CapturePcPreviewGui:
     def _connect_readers(self) -> None:
         now = time.monotonic()
         for pc_name in self.pc_list:
-            if pc_name in self._readers or now < self._retry_after.get(pc_name, 0.0):
+            if pc_name in self._readers:
+                refresh = getattr(self._readers[pc_name], "refresh_camera_names", None)
+                if refresh is not None and now >= self._refresh_after.get(pc_name, 0.0):
+                    self._refresh_after[pc_name] = now + 5.0
+                    try:
+                        refresh()
+                    except (CameraDaemonReaderError, OSError) as exc:
+                        self._log_request_failure(pc_name, exc)
+                continue
+            if now < self._retry_after.get(pc_name, 0.0):
                 continue
 
             try:
@@ -152,6 +162,7 @@ class CapturePcPreviewGui:
                     port=self.port,
                     request_timeout=self.request_timeout,
                 )
+                self._refresh_after[pc_name] = now + 5.0
                 print(f"[Camera preview] Connected to {pc_name}:{self.port}")
             except (CameraDaemonReaderError, OSError) as exc:
                 self._retry_after[pc_name] = now + 2.0

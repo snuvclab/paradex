@@ -722,7 +722,13 @@ def calculate_camera_stage(
 
     print("Calculating camera extrinsic calibration...")
     save_charuco_markers(root_dir, steps)
-    camera_calibration.run_calibration(name, root_dir=root_dir, index_list=steps)
+    # COLMAP also reads markers left over from earlier runs of this session.
+    previous = camera_calibration.EXCLUDED_SERIALS
+    try:
+        camera_calibration.EXCLUDED_SERIALS = set(previous) | EXCLUDED_SERIALS
+        camera_calibration.run_calibration(name, root_dir=root_dir, index_list=steps)
+    finally:
+        camera_calibration.EXCLUDED_SERIALS = previous
 
     colmap_dir = os.path.join(root_dir, steps[0], "colmap")
     intrinsics, extrinsics = camera_calibration.load_colmap_camparam(colmap_dir)
@@ -859,20 +865,15 @@ def calculate_bimanual_handeye_stage(
             )
         )
 
-    with ThreadPoolExecutor(max_workers=len(debug_inputs)) as executor:
-        futures = {
-            executor.submit(handeye_calibration.debug, *debug_input): side
-            for (side, _suffix), debug_input in zip(BIMANUAL_SIDES, debug_inputs)
-        }
-        progress = tqdm.tqdm(
-            as_completed(futures),
-            total=len(futures),
-            desc="Rendering bimanual robot debug",
-        )
-        for future in progress:
-            side = futures[future]
+    # Both renderers use cuda:0. Keep GPU rendering on the caller thread and
+    # render one arm at a time; debug() still saves camera images in parallel.
+    with tqdm.tqdm(
+        total=len(debug_inputs), desc="Rendering bimanual robot debug"
+    ) as progress:
+        for (side, _suffix), debug_input in zip(BIMANUAL_SIDES, debug_inputs):
             progress.set_postfix(side=side)
-            future.result()
+            handeye_calibration.debug(*debug_input)
+            progress.update(1)
     return output_paths
 
 
@@ -918,8 +919,28 @@ def main():
             "kypt_3d_id.npy and kypt_3d_cor.npy files."
         ),
     )
+    parser.add_argument(
+        "--exclude-cameras",
+        nargs="+",
+        default=[],
+        metavar="SERIAL",
+        help="Ignore these camera serials, including existing markers, for this run.",
+    )
     args = parser.parse_args()
+    if args.c2r and args.exclude_cameras:
+        parser.error("--c2r skips camera calibration")
 
+    previous = EXCLUDED_SERIALS.copy()
+    EXCLUDED_SERIALS.update(args.exclude_cameras)
+    try:
+        run_allinone(args)
+    finally:
+        EXCLUDED_SERIALS.clear()
+        EXCLUDED_SERIALS.update(previous)
+
+
+def run_allinone(args):
+    print(f"Excluded cameras: {sorted(EXCLUDED_SERIALS)}")
     name = args.name or find_latest_directory(extrinsic_dir)
     root_dir = os.path.join(extrinsic_dir, name)
     if not os.path.isdir(root_dir):

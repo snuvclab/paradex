@@ -1,0 +1,10 @@
+[Unit]
+Description=Paradex SSD upload dashboard
+[Service]
+WorkingDirectory=%h/paradex
+ExecStartPre=/bin/sh -c "until /usr/bin/tailscale ip -4 2>/dev/null | grep -q .; do sleep 3; done"
+ExecStart=%h/anaconda3/envs/robot/bin/python -Bu src/util/upload_video/process.py
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=default.target

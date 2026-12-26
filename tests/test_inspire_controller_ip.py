@@ -1,5 +1,8 @@
 import socket
 import struct
+from threading import Lock
+
+import numpy as np
 
 from paradex.io.robot_controller.deprecated import inspire_controller_ip
 
@@ -72,3 +75,40 @@ def test_open_modbus_binds_tcp_socket_to_requested_interface(monkeypatch):
         struct.pack("!I", 17),
     )
     assert fake_socket.address == ("192.168.11.210", 6000)
+
+
+def test_tactile_scan_does_not_block_every_inspire_command_tick(monkeypatch):
+    controller = inspire_controller_ip.InspireControllerIP.__new__(
+        inspire_controller_ip.InspireControllerIP
+    )
+    clock = [0.0]
+    calls = {"commands": 0, "tactile": 0}
+
+    class StopAfterCommands:
+        def is_set(self):
+            return calls["commands"] >= 15
+
+    controller.exit_event = StopAfterCommands()
+    controller.lock = Lock()
+    controller.target_action = np.full(6, 500.0)
+    controller.tactile = True
+    controller.capture_path = None
+
+    def write6(name, action):
+        assert name == "angleSet"
+        calls["commands"] += 1
+        clock[0] += 0.02
+
+    def read_tactile():
+        calls["tactile"] += 1
+        return np.zeros(9, dtype=np.int16)
+
+    controller.write6 = write6
+    controller.read6 = lambda _name: [500] * 6
+    controller.read_all_tactile_raw = read_tactile
+    monkeypatch.setattr(inspire_controller_ip.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(inspire_controller_ip.time, "sleep", lambda _seconds: None)
+
+    controller.move_hand()
+
+    assert calls == {"commands": 15, "tactile": 2}

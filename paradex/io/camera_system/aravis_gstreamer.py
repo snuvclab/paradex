@@ -4,7 +4,10 @@ This is intentionally an adapter for the existing ``CameraLoader`` contract:
 the ZMQ command protocol and CaptureSession stay unchanged, while each camera
 is prepared locally as::
 
-    Aravis stream -> appsrc -> Bayer conversion -> JPEG -> AVI mux -> filesink
+    Aravis stream -> appsrc -> Bayer conversion -> NV12 -> H.264 QP16 -> AVI
+
+An opt-in third branch (``PARADEX_TRACKER_STREAM_WIDTH`` > 0, default off)
+encodes a downscaled JPEG for live trackers; see ``_build_tracker_branch``.
 
 The only trigger owner remains the main PC's UTG900E.  A capture PC returns
 from ``start`` only after its cameras were configured for ``Line0`` and their
@@ -13,11 +16,13 @@ GStreamer pipelines have been brought up; it never opens a USB trigger.
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import logging
 import os
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
@@ -65,6 +70,10 @@ class AravisGStreamerSettings:
     preview_width: int = 640
     preview_fps: int = 5
     preview_jpeg_quality: int = 70
+    # Opt-in downscaled JPEG stream for live trackers (/stream_small).  0 =
+    # disabled (default): the pipeline graph is exactly record + preview.
+    tracker_stream_width: int = 0
+    tracker_stream_jpeg_quality: int = 90
 
     @classmethod
     def from_environment(cls) -> "AravisGStreamerSettings":
@@ -86,7 +95,24 @@ class AravisGStreamerSettings:
             preview_width=_env_int("PARADEX_PREVIEW_WIDTH", 640),
             preview_fps=_env_int("PARADEX_PREVIEW_FPS", 5),
             preview_jpeg_quality=_env_int("PARADEX_PREVIEW_JPEG_QUALITY", 70),
+            tracker_stream_width=_env_int("PARADEX_TRACKER_STREAM_WIDTH", 0),
+            tracker_stream_jpeg_quality=_env_int("PARADEX_TRACKER_STREAM_JPEG_QUALITY", 90),
         )
+
+
+def tracker_stream_size(settings: AravisGStreamerSettings) -> Optional[Tuple[int, int]]:
+    """Return the tracker stream's (width, height), or None when disabled.
+
+    The width is clamped to the camera width and made even; the height keeps
+    the camera aspect ratio, rounded to an even number like the preview.
+    """
+
+    width = int(settings.tracker_stream_width)
+    if width <= 0:
+        return None
+    width = max(2, min(width, int(settings.width)) // 2 * 2)
+    height = max(2, int(round(width * settings.height / settings.width / 2.0)) * 2)
+    return width, height
 
 
 def trigger_features(settings: AravisGStreamerSettings, sync_mode: bool) -> str:
@@ -244,6 +270,12 @@ class AravisGStreamerCamera:
         self._preview_lock = threading.Lock()
         self._latest_preview: Optional[bytes] = None
         self._latest_frame: Optional[Tuple[int, bytes]] = None
+        # Opt-in tracker stream: newest (seq, frame id, jpeg, cached monotonic
+        # ns) and the number of connected /stream_small or /frame_small clients.
+        self._tracker_cond = threading.Condition(threading.Lock())
+        self._tracker_clients = 0
+        self._tracker_seq = 0
+        self._latest_tracker_frame: Optional[Tuple[int, int, bytes, int]] = None
 
     def _camera_values(self, fps: int) -> Tuple[float, float]:
         values = self.camera_config.get(self.name, {})
@@ -355,15 +387,38 @@ class AravisGStreamerCamera:
                 "Could not access encoded frame-count pad for {}".format(self.name)
             )
 
+        from paradex.io.camera_system.jpeg_demand import JpegDemand
+        # Image sessions need their single frame and legacy MJPEG needs every
+        # frame. H.264 and free-running streams only encode requested JPEGs.
+        gated = self._mode == "stream" or (
+            save_path is not None and os.getenv("PARADEX_RECORD_CODEC", "h264") == "h264"
+        )
+        full = self._full_demand = JpegDemand() if gated else None
+        small = self._preview_demand = JpegDemand()
+        requested_id = [None]
+
+        def count_and_gate(_pad, info):
+            # Count every source frame, even if no JPEG is requested. This is
+            # a branch pad, so DROP never drops H.264, preview or tracker data.
+            with self._frame_count_lock:
+                self._frame_count += 1
+                index = self._frame_count
+            if not full.take():
+                return Gst.PadProbeReturn.DROP
+            buf = info.get_buffer()
+            requested_id[0] = (int(buf.offset) if buf is not None and
+                               buf.offset != Gst.BUFFER_OFFSET_NONE else index)
+            return Gst.PadProbeReturn.OK
+
         def count_frame(_pad, info):
             buffer = info.get_buffer()
             jpeg = None
-            frame_id = None
             if buffer is not None:
                 jpeg = bytes(buffer.extract_dup(0, buffer.get_size()))
-                if buffer.offset != Gst.BUFFER_OFFSET_NONE:
-                    frame_id = int(buffer.offset)
-            self._update_encoded_frame(jpeg, frame_id=frame_id)
+            if full is not None:
+                full.complete((requested_id[0], jpeg) if jpeg is not None else None)
+            else:
+                self._update_encoded_frame(jpeg)
             return Gst.PadProbeReturn.OK
 
         encoded_pad.add_probe(Gst.PadProbeType.BUFFER, count_frame)
@@ -401,6 +456,11 @@ class AravisGStreamerCamera:
         preview_sink.set_property("drop", True)
         preview_sink.set_property("max-buffers", 1)
         preview_sink.set_property("sync", False)
+        preview_sink.set_property("async", False)
+        preview_rate.get_static_pad("src").add_probe(
+            Gst.PadProbeType.BUFFER,
+            lambda _pad, _info: Gst.PadProbeReturn.OK if small.take() else Gst.PadProbeReturn.DROP,
+        )
 
         def update_preview(sink):
             try:
@@ -411,9 +471,9 @@ class AravisGStreamerCamera:
                 if buffer is None:
                     return Gst.FlowReturn.OK
                 jpeg = buffer.extract_dup(0, buffer.get_size())
-                with self._preview_lock:
-                    self._latest_preview = bytes(jpeg)
+                small.complete(bytes(jpeg))
             except Exception:
+                small.complete(None)
                 log.exception("Preview callback failed for camera %s", self.name)
             return Gst.FlowReturn.OK
 
@@ -421,7 +481,31 @@ class AravisGStreamerCamera:
 
         common = [source, capsfilter, raw_queue, bayer, convert, tee]
         record = [record_queue, jpegenc]
-        if save_path is not None:
+        encoder_branch = []
+        if save_path is not None and os.getenv("PARADEX_RECORD_CODEC", "h264") == "h264":
+            from paradex.io.camera_system.h264_writer import H264Writer
+
+            # File recording is independent of the on-demand JPEG branch.
+            # Only the lossless tee output feeds the disk encoder, never a JPEG.
+            cache_sink = self._make(Gst, "fakesink", "cache_{}".format(self.name))
+            cache_sink.set_property("sync", False)
+            cache_sink.set_property("async", False)
+            record.append(cache_sink)
+            queue = self._make(Gst, "queue", "writer_queue_{}".format(self.name))
+            queue.set_property("max-size-buffers", settings.queue_buffers)
+            queue.set_property("max-size-bytes", 0)
+            queue.set_property("max-size-time", 0)
+            nv = self._make(Gst, "capsfilter", "writer_caps_{}".format(self.name))
+            nv.set_property("caps", Gst.Caps.from_string("video/x-raw,format=NV12"))
+            sink = self._make(Gst, "fdsink", "writer_sink_{}".format(self.name))
+            sink.set_property("sync", False)
+            sink.set_property("async", False)
+            self._writer = H264Writer(save_path, settings.width, settings.height, fps)
+            sink.set_property("fd", self._writer.proc.stdin.fileno())
+            encoder_branch = [queue, nv, sink]
+        elif save_path is not None:
+            if os.getenv("PARADEX_RECORD_CODEC") != "mjpeg":
+                raise ValueError("PARADEX_RECORD_CODEC must be h264 or mjpeg")
             mux_queue = self._make(Gst, "queue", "mux_queue_{}".format(self.name))
             mux_queue.set_property("max-size-buffers", settings.queue_buffers)
             mux_queue.set_property("max-size-bytes", 0)
@@ -435,6 +519,7 @@ class AravisGStreamerCamera:
         else:
             sink = self._make(Gst, "fakesink", "sink_{}".format(self.name))
             sink.set_property("sync", False)
+            sink.set_property("async", False)
             record.append(sink)
 
         preview = [
@@ -446,7 +531,12 @@ class AravisGStreamerCamera:
             preview_jpeg,
             preview_sink,
         ]
-        elements = common + record + preview
+        tracker: list = []
+        attach_tracker_gate = None
+        tracker_size = tracker_stream_size(settings)
+        if tracker_size is not None:
+            tracker, attach_tracker_gate = self._build_tracker_branch(Gst, tracker_size)
+        elements = common + record + encoder_branch + preview + tracker
 
         for element in elements:
             pipeline.add(element)
@@ -462,32 +552,187 @@ class AravisGStreamerCamera:
                 )
 
         link_chain(common)
+        if encoder_branch:
+            link_chain([tee] + encoder_branch)
         link_chain([tee] + record)
+        if gated:
+            record_queue.set_property("leaky", 2)
+            record_queue.set_property("max-size-buffers", 1)
+            record_queue.get_static_pad("sink").get_peer().add_probe(
+                Gst.PadProbeType.BUFFER, count_and_gate
+            )
         link_chain([tee] + preview)
+        if tracker:
+            link_chain([tee] + tracker)
+            attach_tracker_gate(tracker[0].get_static_pad("sink").get_peer())
         self._gst = Gst
         self._appsrc = source
         return pipeline
 
+    def _build_tracker_branch(self, Gst, size: Tuple[int, int]):
+        """Opt-in tracker stream: tee -> leaky queue -> videoscale -> JPEG -> appsink.
+
+        The branch can never back-pressure the tee (and so the record branch):
+        its queue is leaky and holds one buffer.  It only scales and encodes
+        while a tracker client is connected: a BUFFER probe on the branch's
+        tee src pad drops frames otherwise.  Events (caps, segment, EOS) always
+        pass, so negotiation and AVI finalization are unaffected.
+
+        The same probe gives every source frame the id the record branch gives
+        it: the buffer offset when set, else the 1-based count of frames that
+        went through the tee since this pipeline was built, which equals the
+        record branch's encode counter because that branch never drops.  The id
+        is remembered by PTS (which videoscale and jpegenc preserve) and looked
+        up when the small JPEG reaches the appsink.
+        """
+
+        width, height = size
+        queue = self._make(Gst, "queue", "tracker_queue_{}".format(self.name))
+        queue.set_property("leaky", 2)
+        queue.set_property("max-size-buffers", 1)
+        queue.set_property("max-size-bytes", 0)
+        queue.set_property("max-size-time", 0)
+        scale = self._make(Gst, "videoscale", "tracker_scale_{}".format(self.name))
+        caps = self._make(Gst, "capsfilter", "tracker_caps_{}".format(self.name))
+        caps.set_property(
+            "caps",
+            Gst.Caps.from_string("video/x-raw,width={},height={}".format(width, height)),
+        )
+        convert = self._make(Gst, "videoconvert", "tracker_convert_{}".format(self.name))
+        jpeg = self._make(Gst, "jpegenc", "tracker_jpeg_{}".format(self.name))
+        jpeg.set_property("quality", self.settings.tracker_stream_jpeg_quality)
+        sink = self._make(Gst, "appsink", "tracker_sink_{}".format(self.name))
+        sink.set_property("emit-signals", True)
+        sink.set_property("drop", True)
+        sink.set_property("max-buffers", 1)
+        sink.set_property("sync", False)
+        # Without clients this sink never sees a buffer; an async sink would
+        # then never preroll and hold the other sinks in PAUSED (wait_preroll).
+        sink.set_property("async", False)
+
+        frame_ids: "OrderedDict[int, int]" = OrderedDict()
+        frame_ids_lock = threading.Lock()
+        tee_count = [0]
+
+        def gate(_pad, info):
+            tee_count[0] += 1
+            if self._tracker_clients <= 0:
+                return Gst.PadProbeReturn.DROP
+            buffer = info.get_buffer()
+            if buffer is None or buffer.pts == Gst.CLOCK_TIME_NONE:
+                return Gst.PadProbeReturn.DROP
+            if buffer.offset != Gst.BUFFER_OFFSET_NONE:
+                frame_id = int(buffer.offset)
+            else:
+                frame_id = tee_count[0]
+            with frame_ids_lock:
+                frame_ids[buffer.pts] = frame_id
+                while len(frame_ids) > 16:
+                    frame_ids.popitem(last=False)
+            return Gst.PadProbeReturn.OK
+
+        def update_tracker(appsink):
+            try:
+                sample = appsink.emit("pull-sample")
+                buffer = sample.get_buffer() if sample is not None else None
+                if buffer is None:
+                    return Gst.FlowReturn.OK
+                with frame_ids_lock:
+                    frame_id = frame_ids.pop(buffer.pts, None)
+                if frame_id is not None:
+                    self._update_tracker_frame(
+                        frame_id, bytes(buffer.extract_dup(0, buffer.get_size()))
+                    )
+            except Exception:
+                log.exception("Tracker stream callback failed for camera %s", self.name)
+            return Gst.FlowReturn.OK
+
+        sink.connect("new-sample", update_tracker)
+
+        def attach_gate(tee_pad) -> None:
+            if tee_pad is None:
+                raise AravisGStreamerError(
+                    "Could not access tracker tee pad for {}".format(self.name)
+                )
+            tee_pad.add_probe(Gst.PadProbeType.BUFFER, gate)
+
+        return [queue, scale, caps, convert, jpeg, sink], attach_gate
+
+    def _update_tracker_frame(self, frame_id: int, jpeg: bytes) -> None:
+        with self._tracker_cond:
+            self._tracker_seq += 1
+            self._latest_tracker_frame = (
+                self._tracker_seq,
+                int(frame_id),
+                jpeg,
+                time.monotonic_ns(),
+            )
+            self._tracker_cond.notify_all()
+
+    def tracker_stream_enabled(self) -> bool:
+        return tracker_stream_size(self.settings) is not None
+
+    def open_tracker_client(self) -> int:
+        """Encode the tracker stream for one more client.
+
+        Returns the monotonic ns from which cached frames are fresh for it.
+        """
+
+        with self._tracker_cond:
+            self._tracker_clients += 1
+            return time.monotonic_ns()
+
+    def close_tracker_client(self) -> None:
+        with self._tracker_cond:
+            self._tracker_clients = max(0, self._tracker_clients - 1)
+
+    def wait_tracker_frame(
+        self,
+        after_seq: Optional[int] = None,
+        not_before_ns: int = 0,
+        timeout: float = 0.05,
+    ) -> Optional[Tuple[int, int, bytes]]:
+        """Return the newest tracker JPEG as (seq, frame id, jpeg).
+
+        Only a frame newer than ``after_seq`` and cached at/after
+        ``not_before_ns`` qualifies; None after ``timeout`` seconds.
+        """
+
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._tracker_cond:
+            while True:
+                frame = self._latest_tracker_frame
+                if (
+                    frame is not None
+                    and frame[3] >= not_before_ns
+                    and (after_seq is None or frame[0] > after_seq)
+                ):
+                    return frame[0], frame[1], frame[2]
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._tracker_cond.wait(remaining)
+
     def get_preview(self) -> Optional[bytes]:
         """Return the newest low-bandwidth JPEG without blocking recording."""
 
-        with self._preview_lock:
-            return self._latest_preview
+        preview = getattr(self, "_preview_demand", None)
+        return preview.request() if preview else None
 
     def get_frame(self) -> Optional[Tuple[int, bytes]]:
         """Return the newest full-resolution encoded JPEG and frame id."""
 
+        full = getattr(self, "_full_demand", None)
+        if full is not None:
+            return full.request()
         with self._frame_count_lock:
             return self._latest_frame
 
-    def _update_encoded_frame(self, jpeg: Optional[bytes], frame_id: Optional[int] = None) -> None:
+    def _update_encoded_frame(self, jpeg: Optional[bytes]) -> None:
         with self._frame_count_lock:
             self._frame_count += 1
             if jpeg is not None:
-                self._latest_frame = (
-                    self._frame_count if frame_id is None else int(frame_id),
-                    jpeg,
-                )
+                self._latest_frame = (self._frame_count, jpeg)
 
     def _create_aravis_stream(self) -> None:
         assert self._aravis is not None
@@ -556,14 +801,26 @@ class AravisGStreamerCamera:
                     continue
                 try:
                     if arv_buffer.get_status() != self._aravis.BufferStatus.SUCCESS:
+                        if getattr(self, "_warmup_frames", 0):
+                            self._bad_buffers += 1
                         continue
+                    if getattr(self, "_warmup_frames", 0):
+                        # Discard before copying Bayer data. The finally block
+                        # returns even skipped buffers to the Aravis pool.
+                        fid = int(arv_buffer.get_frame_id())
+                        if self._last_received is None:
+                            self._first_received = fid
+                        elif fid != self._last_received + 1 and (self._last_received, fid) != (65535, 1):
+                            self._id_gaps += 1
+                        self._last_received = fid
+                        if self._skipped < self._warmup_frames:
+                            self._skipped += 1
+                            continue
+                        if self._first_saved is None:
+                            self._first_saved = fid
                     data = bytes(arv_buffer.get_data())
                     gst_buffer = self._gst.Buffer.new_allocate(None, len(data), None)
                     gst_buffer.fill(0, data)
-                    # Preserve the GigE Vision frame id through the encode path.
-                    # Cross-PC inference synchronization must compare the camera
-                    # trigger sequence, not independent local encode counters.
-                    gst_buffer.offset = int(arv_buffer.get_frame_id())
                     # Match Aravis' official viewer: appsrc timestamps buffers
                     # against the running GStreamer clock. Camera timestamps
                     # are not assumed to share an epoch across devices.
@@ -620,7 +877,7 @@ class AravisGStreamerCamera:
         # before the UTG emits its first pulse.
         self._raise_if_bus_error(0.05)
 
-    def prepare(self, mode: str, sync_mode: bool, save_path: Optional[str], fps: int) -> None:
+    def prepare(self, mode: str, sync_mode: bool, save_path: Optional[str], fps: int, warmup_frames: int = 0) -> None:
         """Configure the camera and build its appsrc pipeline.
 
         Aravis' process-global discovery/device machinery is not exercised
@@ -644,6 +901,9 @@ class AravisGStreamerCamera:
             self._state = "STARTING"
             self._last_error = None
             self._last_traceback = None
+            self._warmup_frames = warmup_frames if mode == "video" and sync_mode else 0
+            self._skipped = self._bad_buffers = self._id_gaps = 0
+            self._first_received = self._last_received = self._first_saved = None
             self._mode = mode
             self._fps = fps
             self._sync_mode = sync_mode
@@ -654,6 +914,8 @@ class AravisGStreamerCamera:
                 self._latest_preview = None
             with self._frame_count_lock:
                 self._latest_frame = None
+            with self._tracker_cond:
+                self._latest_tracker_frame = None
             try:
                 self.prepare_hardware(fps, sync_mode)
                 self._set_session_acquisition_mode(mode)
@@ -813,10 +1075,22 @@ class AravisGStreamerCamera:
             self._stream_thread.join(timeout=2.0)
         self._stream_thread = None
         self._drain_aravis_output()
+        for demand in (getattr(self, "_full_demand", None), getattr(self, "_preview_demand", None)):
+            if demand is not None:
+                demand.close()
         if self._pipeline is not None and self._gst is not None:
             self._pipeline.set_state(self._gst.State.NULL)
         self._pipeline = None
         self._appsrc = None
+        writer = getattr(self, "_writer", None)
+        if writer is not None:
+            self._writer = None
+            try:
+                writer.close(self._state == "PREPARED", self._frame_count)
+            except Exception as exc:
+                self._last_error = str(exc)
+                self._state = "ERROR"
+                raise
         if release_hardware:
             self._aravis_stream = None
             self._aravis_camera = None
@@ -886,6 +1160,13 @@ class AravisGStreamerCamera:
             "state": self._state,
             "frame_id": frame_count,
             "frame_count": frame_count,
+            "full_jpegs": getattr(getattr(self, "_full_demand", None), "sequence", None),
+            "preview_jpegs": getattr(getattr(self, "_preview_demand", None), "sequence", None),
+            "warmup_skipped": getattr(self, "_skipped", 0),
+            "first_received": getattr(self, "_first_received", None),
+            "first_saved": getattr(self, "_first_saved", None),
+            "bad_buffers": getattr(self, "_bad_buffers", 0),
+            "id_gaps": getattr(self, "_id_gaps", 0),
             "name": self.name,
             "mode": self._mode,
             "fps": self._fps,
@@ -943,6 +1224,14 @@ class AravisGStreamerCameraLoader:
                     }
                 )
                 self.device_ids[serial] = record.device_id
+
+        # Permit known degraded channels only when explicitly listed locally.
+        from paradex.io.camera_system.camera_preflight import skip_degraded
+        self.disabled_links = skip_degraded(self.camera_inventory)
+        if self.disabled_links:
+            self.camera_names = [n for n in self.camera_names if n not in self.disabled_links]
+            if not self.camera_names:
+                raise AravisGStreamerError("No healthy cameras after link check")
 
         if camera_factory is None:
             camera_factory = lambda serial: AravisGStreamerCamera(
@@ -1025,7 +1314,7 @@ class AravisGStreamerCameraLoader:
             messages = ["{}: {}".format(name, error) for name, error in errors]
             raise AravisGStreamerError("; ".join(messages))
 
-    def prepare(self, mode: str, syncMode: bool, save_path: Optional[str] = None, fps: int = 30) -> None:
+    def prepare(self, mode: str, syncMode: bool, save_path: Optional[str] = None, fps: int = 30, warmup_frames: int = 0) -> None:
         paths = self._save_paths(mode, save_path)
         self._mode = mode
         print("[Info] Preparing Aravis/GStreamer cameras: {}".format(self.camera_names))
@@ -1035,7 +1324,10 @@ class AravisGStreamerCameraLoader:
             # Older Aravis releases do not reliably resolve the shorter
             # ``FLIR-{serial}`` alias used by newer ParaOffice installations.
             for camera, path in zip(self.cameralist, paths):
-                camera.prepare(mode, syncMode, path, fps)
+                if warmup_frames:
+                    camera.prepare(mode, syncMode, path, fps, warmup_frames=warmup_frames)
+                else:
+                    camera.prepare(mode, syncMode, path, fps)
         except Exception:
             # A pipeline that has not reached PLAYING must not wait for EOS.
             # Hard-null every partial pipeline before returning the start error.
@@ -1144,6 +1436,31 @@ class AravisGStreamerCameraLoader:
                 get_frame = getattr(camera, "get_frame", None)
                 return get_frame() if get_frame is not None else None
         return None
+
+    def tracker_stream_size(self) -> Optional[Tuple[int, int]]:
+        return tracker_stream_size(self.settings)
+
+    @contextlib.contextmanager
+    def tracker_stream_client(self, serial: str):
+        """Count one tracker-stream client of ``serial`` while the block runs.
+
+        Yields ``wait(after_seq=None, timeout=0.05)`` returning the newest
+        (seq, frame id, jpeg) encoded after the client connected, or None when
+        the camera is unknown or its tracker stream is disabled.
+        """
+
+        camera = next((c for c in self.cameralist if c.name == str(serial)), None)
+        enabled = getattr(camera, "tracker_stream_enabled", None)
+        if camera is None or enabled is None or not enabled():
+            yield None
+            return
+        not_before_ns = camera.open_tracker_client()
+        try:
+            yield lambda after_seq=None, timeout=0.05: camera.wait_tracker_frame(
+                after_seq, not_before_ns, timeout
+            )
+        finally:
+            camera.close_tracker_client()
 
     def save_snapshot(self, save_path: str) -> None:
         paths = self._save_paths("image", save_path)

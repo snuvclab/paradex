@@ -336,13 +336,16 @@ def test_bimanual_handeye_saves_right_and_left_outputs(monkeypatch, tmp_path):
         "calculate_sequence",
         fake_calculate_sequence,
     )
-    monkeypatch.setattr(
-        handeye_calculate,
-        "debug",
-        lambda root_dir, arm, transform: debug_calls.append(
-            (Path(root_dir), arm, transform.copy())
-        ),
-    )
+    caller_thread = threading.get_ident()
+
+    def fake_debug(root_dir, arm, transform):
+        # CUDA rendering must stay on the caller thread, after both results save.
+        assert threading.get_ident() == caller_thread
+        for suffix in ("R", "L"):
+            assert (output_root / session_root.name / f"C2R_{suffix}.npy").is_file()
+        debug_calls.append((Path(root_dir), arm, transform.copy()))
+
+    monkeypatch.setattr(handeye_calculate, "debug", fake_debug)
 
     steps_by_side = {"Right": ["0", "1"], "Left": ["0", "1"]}
     triangulated = {

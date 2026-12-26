@@ -120,6 +120,42 @@ def test_cameras_initialize_at_startup_and_keep_recording_order(hardware, timest
         cs.end()
 
 
+def test_stop_input_freezes_video_before_slow_sensor_saves(hardware):
+    cs = session()
+    try:
+        cs.start("first")
+        cs.freeze_recording_boundary()
+        cs.freeze_recording_boundary()
+        assert hardware.count("trigger.stop") == 1
+        cs.stop()
+        assert hardware.count("trigger.stop") == 1
+        assert hardware.index("trigger.stop") < hardware.index("right arm.stop")
+        assert hardware.index("trigger.stop") < hardware.index("camera.stop")
+    finally:
+        cs.end()
+
+
+def test_camera_stop_timeout_still_saves_local_metadata_and_clears_session(hardware, monkeypatch):
+    saved = []
+    monkeypatch.setattr(capture_module, "save_current_camparam", lambda path: saved.append(("cam", path)))
+    monkeypatch.setattr(capture_module, "save_current_C2R", lambda path: saved.append(("c2r", path)))
+    cs = session()
+    try:
+        cs.start("failed_camera_stop")
+        def timeout():
+            hardware.append("camera.stop")
+            raise TimeoutError("capture16 did not respond")
+        cs.camera.stop = timeout
+        with pytest.raises(TimeoutError, match="capture16"):
+            cs.stop()
+        assert cs.save_path is None
+        assert cs._camera_capture_started is False
+        assert [kind for kind, _path in saved] == ["cam", "c2r"]
+        assert hardware.count("right hand.stop") == 1
+    finally:
+        cs.end()
+
+
 def test_exit_without_recording_releases_cameras_initialized_at_startup(hardware):
     cs = session()
     cs.end()

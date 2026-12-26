@@ -5,6 +5,10 @@ from pathlib import Path
 from typing import Dict
 
 import numpy as np
+from paradex.retargetor.wuji_thumb_direction import (
+    WujiThumbDirectionSolver,
+    human_thumb_direction,
+)
 from scipy.spatial.transform import Rotation as R
 
 import time
@@ -1010,7 +1014,7 @@ def _wuji_direct_from_mediapipe(keypoints, is_right=True):
     if keypoints.shape != (21, 3) or not np.all(np.isfinite(keypoints)):
         return None
 
-    _, forward, normal = _wuji_direct_palm_frame(keypoints)
+    lateral, forward, normal = _wuji_direct_palm_frame(keypoints)
     angles = np.zeros((5, 4), dtype=np.float32)
     angles[0] = _wuji_direct_thumb_angles(keypoints, forward, normal)
     for finger_id, finger_indices in enumerate(_WUJI_DIRECT_FINGERS[1:], start=1):
@@ -1020,8 +1024,36 @@ def _wuji_direct_from_mediapipe(keypoints, is_right=True):
         angles[1:, 1] *= -1.0
 
     lower, upper = _resolve_wuji_direct_limits(is_right=is_right)
+    if is_right:
+        # The geometric cmc_flex/opposition pair drove the right thumb CMC the
+        # wrong way; match the human thumb direction through robot FK instead.
+        # The left hand keeps the old features because its anchors use them.
+        solver = _get_wuji_thumb_solver(is_right=True)
+        human_dir = human_thumb_direction(keypoints, lateral, forward, normal)
+        if solver is not None and human_dir is not None:
+            q3 = float(np.clip(angles[0, 2], lower[2], upper[2]))
+            q4 = float(np.clip(angles[0, 3], lower[3], upper[3]))
+            angles[0, :2] = solver.solve(human_dir, q3, q4)
     raw_action = np.clip(angles.reshape(20), lower, upper).astype(np.float32)
     return _align_wuji_direct_action(raw_action, keypoints, is_right=is_right)
+
+
+_WUJI_THUMB_SOLVERS = {}
+
+
+def _get_wuji_thumb_solver(is_right=True):
+    side = "right" if is_right else "left"
+    if side not in _WUJI_THUMB_SOLVERS:
+        urdf_path = (
+            _WUJI_THIRDPARTY_ROOT / "wuji_retargeting" / "wuji-description"
+            / "hand" / "body" / "urdf" / f"{side}.urdf"
+        )
+        try:
+            _WUJI_THUMB_SOLVERS[side] = WujiThumbDirectionSolver(urdf_path, side)
+        except Exception as exc:
+            print(f"Wuji thumb direction solver unavailable ({exc}); using geometric thumb.", flush=True)
+            _WUJI_THUMB_SOLVERS[side] = None
+    return _WUJI_THUMB_SOLVERS[side]
 
 
 def _import_wuji_retargeter():
@@ -1083,14 +1115,61 @@ def _get_wuji_retargeter(is_right=True):
     key = (side, config_path)
 
     if key not in _WUJI_RETARGETERS:
-        Retargeter = _import_wuji_retargeter()
-        _WUJI_RETARGETERS[key] = Retargeter.from_yaml(config_path, side)
+        # Solve in a worker process so the optimizer does not fight the ROS
+        # and camera threads for the GIL (see wuji_retarget_worker.py).
+        try:
+            from paradex.retargetor.wuji_retarget_worker import WujiRetargetProcess
+
+            _WUJI_RETARGETERS[key] = WujiRetargetProcess(config_path, side, _REPO_ROOT)
+        except Exception as exc:
+            print(f"Wuji retarget worker unavailable ({exc}); solving in-process.", flush=True)
+            Retargeter = _import_wuji_retargeter()
+            _WUJI_RETARGETERS[key] = Retargeter.from_yaml(config_path, side)
 
     return _WUJI_RETARGETERS[key]
 
 
+# MANUS node names are bone-start names: "<finger>_metacarpal" sits at the CMC
+# near the wrist, "_proximal" at the knuckle (anatomical MCP), "_intermediate"
+# at the PIP, "_distal" at the DIP and "_tip" at the fingertip.  The thumb has
+# no intermediate bone, so its distal node is the IP joint.
+_WUJI_VENDOR_NAMED_FINGERS = (
+    (1, ("thumb_metacarpal", "thumb_proximal", "thumb_distal", "thumb_tip")),
+    (5, ("index_proximal", "index_intermediate", "index_distal", "index_tip")),
+    (9, ("middle_proximal", "middle_intermediate", "middle_distal", "middle_tip")),
+    (13, ("ring_proximal", "ring_intermediate", "ring_distal", "ring_tip")),
+    (17, ("pinky_proximal", "pinky_intermediate", "pinky_distal", "pinky_tip")),
+)
+
+
+def _wuji_vendor_keypoints(hand_pose_frame):
+    """MediaPipe keypoints in the convention the vendor Wuji retargeter expects.
+
+    ``_named_hand_pose_to_mediapipe`` (kept for wuji_direct and its anchors)
+    fills MCP..TIP with metacarpal..distal nodes, i.e. one joint toward the
+    wrist and without the fingertip, and it does not mirror MANUS Y the way
+    the vendor MANUS node does.  Both made the optimizer bend fingers toward
+    the back of the hand on a fist and swing the thumb the wrong way.
+    """
+    if isinstance(hand_pose_frame, dict) and "wrist" in hand_pose_frame:
+        wrist = _named_pose_point(hand_pose_frame, "wrist")
+        if wrist is None:
+            return None
+        keypoints = np.zeros((21, 3), dtype=np.float32)
+        keypoints[0] = wrist
+        for start_idx, names in _WUJI_VENDOR_NAMED_FINGERS:
+            for offset, name in enumerate(names):
+                point = _named_pose_point(hand_pose_frame, name)
+                if point is None:
+                    return None
+                keypoints[start_idx + offset] = point
+        keypoints[:, 1] *= -1.0  # same Y mirror as the vendor MANUS -> MediaPipe node
+        return keypoints
+    return _to_wuji_mediapipe(hand_pose_frame)
+
+
 def wuji(hand_pose_frame, is_right=True, scale=1.0):
-    keypoints = _to_wuji_mediapipe(hand_pose_frame)
+    keypoints = _wuji_vendor_keypoints(hand_pose_frame)
     if keypoints is None:
         return None
     keypoints = _scale_keypoints_about_wrist(keypoints, scale)

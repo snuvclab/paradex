@@ -43,7 +43,7 @@ def _resolve_hand(name, is_right=True, scale=1.0):
 
 
 _INSPIRE_HANDS = ("inspire", "inspire_dftp")
-INSPIRE_RETARGET_MODES = ("manus", "dexpilot")
+INSPIRE_RETARGET_MODES = ("manus", "calibrated", "dexpilot")
 
 
 class Retargetor(): # Input is only from Xsens
@@ -51,7 +51,8 @@ class Retargetor(): # Input is only from Xsens
                  hand_name_left=None, hand_name_right=None, hand_scale=1.0,
                  teleop_name=None, inspire_retarget="manus",
                  inspire_thumb_bend_weight=0.7, inspire_thumb_full_bend_deg=60.0,
-                 allegro_retarget="direct", allegro_thumb_distal_mapping="linear"):
+                 allegro_retarget="direct", allegro_thumb_distal_mapping="linear",
+                 allegro_calibration=None, inspire_calibration=None):
         self.arm_name = arm_name
         self.teleop_name = teleop_name
         self.hand_name = hand_name
@@ -69,17 +70,17 @@ class Retargetor(): # Input is only from Xsens
         self.inspire_retarget = inspire_retarget
         self.inspire_thumb_bend_weight = inspire_thumb_bend_weight
         self.inspire_thumb_full_bend_deg = inspire_thumb_full_bend_deg
-        if allegro_retarget not in ("direct", "dexpilot", "legacy-0818"):
-            raise ValueError("allegro_retarget must be direct, dexpilot or legacy-0818")
+        if allegro_retarget not in ("direct", "calibrated", "dexpilot", "legacy-0818"):
+            raise ValueError("allegro_retarget must be direct, calibrated, dexpilot or legacy-0818")
         if allegro_thumb_distal_mapping not in ("sine", "linear"):
             raise ValueError("allegro_thumb_distal_mapping must be sine or linear")
         self.allegro_retarget = allegro_retarget
         left = hand_name_left if hand_name_left is not None else hand_name
-        if allegro_retarget == "dexpilot" and (
+        if allegro_retarget in ("dexpilot", "calibrated") and (
             (hand_side == "Left" and hand_name == "allegro_v5")
             or (hand_side == "Bimanual" and left == "allegro_v5")
         ):
-            raise ValueError("Allegro V5 DexPilot currently supports the right hand only")
+            raise ValueError(f"Allegro V5 {allegro_retarget} currently supports the right hand only")
 
         if arm_name not in [None, "xarm", "franka"]:
             raise ValueError("Invalid arm name")
@@ -126,8 +127,23 @@ class Retargetor(): # Input is only from Xsens
                         self.hand_retargetor[side] = legacy_allegro_v5
             elif hand_name == "allegro_v5":
                 self.hand_retargetor = legacy_allegro_v5
+        if self.allegro_retarget == "calibrated":
+            right_name = hand_name_right if hand_name_right is not None else hand_name
+            if (self.hand_side == "Right" and hand_name == "allegro_v5") or (
+                self.hand_side == "Bimanual" and right_name == "allegro_v5"
+            ):
+                from paradex.retargetor.allegro_v5_calibrated import AllegroV5CalibratedRetargeter
+
+                calibrated = AllegroV5CalibratedRetargeter(allegro_calibration)
+                if self.hand_side == "Bimanual":
+                    self.hand_retargetor["Right"] = calibrated
+                else:
+                    self.hand_retargetor = calibrated
+                print(f"Allegro V5 calibrated anchors: {calibrated.calibration_path}", flush=True)
         if self.inspire_retarget == "dexpilot":
             self._use_inspire_dexpilot(hand_name, hand_name_left, hand_name_right)
+        elif self.inspire_retarget == "calibrated":
+            self._use_inspire_calibrated(hand_name, hand_name_left, hand_name_right, inspire_calibration)
         right_name = hand_name_right if hand_name_right is not None else hand_name
         if self.allegro_retarget == "dexpilot" and (
             (self.hand_side == "Right" and hand_name == "allegro_v5")
@@ -176,6 +192,31 @@ class Retargetor(): # Input is only from Xsens
         else:
             self.device2wrist = DEVICE2WRIST[self.hand_name].copy()
             self.device2global = np.eye(4)
+
+    def _use_inspire_calibrated(self, hand_name, hand_name_left, hand_name_right, calibration_root):
+        from pathlib import Path
+        from paradex.retargetor.inspire_dftp_calibrated import (
+            DEFAULT_CALIBRATION_ROOT, POSE_GLOB, InspireDFTPCalibratedRetargeter,
+        )
+
+        names = ({
+            "Left": hand_name_left if hand_name_left is not None else hand_name,
+            "Right": hand_name_right if hand_name_right is not None else hand_name,
+        } if self.hand_side == "Bimanual" else {self.hand_side: hand_name})
+        root = Path(calibration_root).expanduser() if calibration_root is not None else DEFAULT_CALIBRATION_ROOT
+        for side, name in names.items():
+            if name not in _INSPIRE_HANDS:
+                continue
+            directory = root / side.lower()
+            if calibration_root is None and not any(directory.glob(POSE_GLOB)):
+                print(f"Inspire {side}: no saved poses in {directory}; keeping original MANUS mapping.", flush=True)
+                continue
+            calibrated = InspireDFTPCalibratedRetargeter(directory, side.lower())
+            if self.hand_side == "Bimanual":
+                self.hand_retargetor[side] = calibrated
+            else:
+                self.hand_retargetor = calibrated
+            print(f"Inspire {side} calibrated: {len(calibrated.records)} poses from {calibrated.calibration_path}", flush=True)
 
     def _use_inspire_dexpilot(self, hand_name, hand_name_left, hand_name_right):
         import time

@@ -10,8 +10,9 @@ import uuid
 
 
 class CaptureKeyboard:
-    def __init__(self, events, input_fn=input, output=print):
+    def __init__(self, events, input_fn=input, output=print, on_stop=None):
         self.events, self.input_fn, self.output = events, input_fn, output
+        self.on_stop = on_stop
         self.lock = threading.Lock()
         self.closed = False
         self.pending = None
@@ -67,6 +68,36 @@ class CaptureKeyboard:
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout=0.5)
 
+    def handle_pedal(self, side):
+        """Route a solo pedal press to the current capture or annotation input."""
+        if side not in ('left', 'right'):
+            raise ValueError('Pedal side must be left or right.')
+        stop_pressed = False
+        with self.lock:
+            if self.closed:
+                return
+            if self.pending is not None:
+                if not self.pending.get('accept_pedal', True):
+                    return
+                if not self.pending['done'].is_set():
+                    self.pending['text'] = 'y' if side == 'left' else 'invalid'
+                    self.pending['done'].set()
+                return
+            key = 'c' if side == 'left' else 's'
+            if key in self.events:
+                self.events[key].set()
+                self.output('[%s] pedal event triggered' % key)
+                stop_pressed = key == 's'
+        if stop_pressed:
+            self._notify_stop()
+
+    def _notify_stop(self):
+        if self.on_stop is not None:
+            try:
+                self.on_stop()
+            except Exception as exc:
+                self.output('Could not stop camera trigger at input: %s' % exc)
+
     def _run(self):
         try:
             while not self._stop_event.is_set():
@@ -75,6 +106,7 @@ class CaptureKeyboard:
                 except UnicodeDecodeError:
                     self.output('Invalid terminal input encoding; line ignored. Please type it again.')
                     continue
+                stop_pressed = False
                 with self.lock:
                     if self.closed:
                         return
@@ -88,6 +120,9 @@ class CaptureKeyboard:
                         if key in self.events:
                             self.events[key].set()
                             self.output('[%s] event triggered' % key)
+                            stop_pressed = key == 's'
+                if stop_pressed:
+                    self._notify_stop()
         except (EOFError, KeyboardInterrupt):
             with self.lock:
                 self.closed = True
@@ -116,7 +151,6 @@ class CaptureKeyboard:
         finally:
             with self.lock:
                 self.pending = None
-
 
     def prompt_text(self, prompt, loop_callback=None):
         """Read a terminal line through the existing capture keyboard reader."""

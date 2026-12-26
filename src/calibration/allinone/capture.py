@@ -17,7 +17,7 @@ from paradex.io.camera_system.remote_camera_controller import (
     remote_camera_controller,
 )
 from paradex.utils.file_io import remove_home
-from paradex.utils.system import get_pc_list, network_info
+from paradex.utils.system import get_camera_list, get_pc_list, network_info
 
 
 EXCLUDED_PCS = set()
@@ -218,7 +218,27 @@ def main():
         default=BIMANUAL_TRAJECTORY_DIR,
         help="Measured trajectory root containing Right/ and Left/ qpos files.",
     )
+    parser.add_argument(
+        "--exclude-cameras",
+        nargs="+",
+        default=[],
+        metavar="SERIAL",
+        help="Skip these camera serials for this capture only.",
+    )
     args = parser.parse_args()
+    excluded_cameras = set(args.exclude_cameras)
+    known = {serial for pc in get_pc_list() for serial in get_camera_list(pc)}
+    unknown = excluded_cameras - known
+    if unknown:
+        parser.error(f"Unknown cameras: {sorted(unknown)}")
+
+    pc_list = [
+        pc for pc in get_pc_list()
+        if pc not in EXCLUDED_PCS
+        and set(get_camera_list(pc)) - excluded_cameras
+    ]
+    if not pc_list:
+        parser.error("No capture PCs remain after camera exclusions")
 
     if MOVE_TIME_SCALE <= 0:
         raise ValueError("MOVE_TIME_SCALE must be positive")
@@ -236,10 +256,11 @@ def main():
     print(f"All-in-one calibration session: {session_name}")
     print(f"Saving to: {root_dir}")
 
-    pc_list = [pc for pc in get_pc_list() if pc not in EXCLUDED_PCS]
+    print(f"Excluded cameras: {sorted(excluded_cameras)}")
     camera_controller = remote_camera_controller(
         "allinone_calibration",
         pc_list=pc_list,
+        excluded_cameras=excluded_cameras,
     )
     stream_started = False
     try:
@@ -291,10 +312,15 @@ def main():
             camera_controller.end()
 
     print("Capture complete.")
+    exclude_args = (
+        " --exclude-cameras " + " ".join(sorted(excluded_cameras))
+        if excluded_cameras else ""
+    )
     print(
         "Next: python src/calibration/allinone/calculate.py "
         f"--name {session_name} --arm {args.arm}"
         f"{' --bimanual' if args.bimanual else ''}"
+        f"{exclude_args}"
     )
 
 

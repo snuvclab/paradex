@@ -12,10 +12,10 @@ NAS SHA-256을 확인하여 재인코딩 없이 정리한다. 카메라·로봇 
 ## 동작
 
 1. `captures1`, `captures2`의 `**/raw/videos/*.avi`를 읽는다. 업로드 전에는 원본을 이동·수정·삭제하지 않는다.
-2. 임시 출력은 항상 `~/captures1/.paradex_safe_upload/<run>/`에 만든다.
+2. 2026-12-24부터 Aravis 영상 기본값은 Intel VAAPI H.264 QP 16 AVI다. H.264는 인코딩과 SSD 임시 출력 없이 원본 바이트를 검증하고 전송한다. 기존 MJPEG의 임시 출력은 `~/captures1/.paradex_safe_upload/<run>/`에 만든다.
    동시에 2개만 처리하고 원본 크기의 두 배를 작업 공간으로 예약하며,
    추가로 20 GiB를 남기는 조건을 검사한다. 공간이 부족하면 실패 처리하고 원본을 보존한다.
-3. ffprobe로 실제 입력 video packet 수를 세고, ffmpeg로 MJPEG(`-q:v 3`)를 만든다.
+3. ffprobe로 실제 입력 video packet 수를 세고, 기존 MJPEG 원본에만 ffmpeg로 MJPEG(`-q:v 3`)를 만든다.
    해상도를 바꾸지 않고 `-vsync 0`으로 프레임 복제/제거를 방지한다.
 4. 출력은 모든 프레임을 디코딩하며 입력 packet 수와 비교한다.
 5. NAS의 숨김 임시 파일에 rsync하고, 로컬 출력과 NAS 파일의 SHA-256을 비교한다.

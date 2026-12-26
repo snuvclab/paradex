@@ -1,0 +1,911 @@
+<!doctype html>
+<html lang="ko">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Paradex · 영상 업로드</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f3f6fa;
+      color: #182942;
+      font:
+        14px/1.45 system-ui,
+        sans-serif;
+      font-variant-numeric: tabular-nums;
+      --blue: #295de2;
+      --green: #099886;
+      --red: #d45132;
+      --line: #e1e6ef;
+    }
+    main,
+    nav,
+    .actions {
+      max-width: 1580px;
+      margin: auto;
+      padding: 0 3%;
+    }
+    header,
+    footer,
+    article,
+    #overview,
+    dialog {
+      background: white;
+      border: 1px solid var(--line);
+      box-shadow: 0 2px 5px #24365506;
+    }
+    nav,
+    .line,
+    .actions,
+    .tools,
+    label,
+    .folder,
+    .row,
+    .legend {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    nav {
+      height: 62px;
+    }
+    nav b {
+      font-size: 19px;
+      letter-spacing: -0.6px;
+    }
+    nav svg {
+      width: 32px;
+    }
+    nav span {
+      border-left: 1px solid var(--line);
+      padding-left: 16px;
+      margin-left: 6px;
+      font-weight: 600;
+    }
+    .spacer {
+      flex: 1;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+      border-radius: 8px;
+      border: 1px solid #d7dfea;
+      background: white;
+      padding: 8px 12px;
+    }
+    button,
+    select,
+    label,
+    input[type="checkbox"] {
+      cursor: pointer;
+    }
+    button {
+      font-weight: 600;
+    }
+    button:hover:not(:disabled),
+    .row:hover {
+      background: #eff4fe;
+    }
+    button:disabled {
+      opacity: 0.46;
+      cursor: default;
+    }
+    input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--blue);
+      margin: 0;
+      flex: none;
+    }
+    .primary,
+    .primary:hover:not(:disabled) {
+      background: var(--blue);
+      color: white;
+      border-color: transparent;
+      padding-inline: 25px;
+    }
+    .danger {
+      color: #c33730;
+      border-color: #ebc9c7;
+    }
+    #overview {
+      display: flex;
+      align-items: center;
+      gap: 3%;
+      margin: 18px 0;
+      border-radius: 15px;
+      padding: 17px 24px;
+    }
+    #overview strong {
+      font-size: 30px;
+      letter-spacing: -1px;
+    }
+    #overview small {
+      display: block;
+    }
+    small,
+    .muted,
+    #stamp {
+      color: #63748c;
+      font-size: 13px;
+    }
+    .legend {
+      gap: 18px;
+    }
+    .legend b {
+      margin-left: 5px;
+    }
+    .dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 3px;
+      margin-right: 5px;
+    }
+    .bar {
+      overflow: hidden;
+      border-radius: 5px;
+      background: #e7ecf4;
+      display: flex;
+      height: 7px;
+      margin: 9px 0 6px;
+    }
+    .bar i {
+      display: block;
+    }
+    #overview .bar {
+      height: 11px;
+      margin-bottom: 0;
+    }
+    .tools {
+      margin-bottom: 12px;
+    }
+    .tools strong {
+      font-size: 18px;
+      margin-right: 10px;
+    }
+    #search {
+      width: 230px;
+    }
+    #cards {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 25px;
+    }
+    article {
+      border-radius: 14px;
+      overflow: hidden;
+      min-width: 0;
+    }
+    .top {
+      padding: 14px 17px 10px;
+    }
+    .top strong {
+      font-size: 19px;
+      letter-spacing: -0.5px;
+    }
+    .tag {
+      border-radius: 6px;
+      background: #eef2f7;
+      color: #52637b;
+      font-size: 12px;
+      padding: 4px 7px;
+      font-weight: 650;
+    }
+    .live {
+      color: #2252ce;
+      background: #eaf1ff;
+    }
+    .bad {
+      color: var(--red);
+    }
+    .ok {
+      color: #067b6b;
+    }
+    .percent {
+      font-size: 20px;
+    }
+    .current {
+      width: 100%;
+      margin-top: 8px;
+      padding: 5px 9px;
+      background: #eef4ff;
+      color: #243f73;
+      border: 0;
+      text-align: left;
+      font-size: 12px;
+      line-height: 18px;
+    }
+    .current b {
+      color: var(--blue);
+      flex: none;
+    }
+    .current .line {
+      gap: 6px;
+    }
+    .current .line span {
+      font-weight: 500;
+    }
+    .ssd {
+      border-top: 1px solid var(--line);
+      margin-top: 10px;
+      padding-top: 10px;
+      font-size: 13px;
+      gap: 7px;
+    }
+    .ssd .bar {
+      flex: 1;
+      height: 5px;
+      margin: 0;
+    }
+    .ssd i {
+      background: #879ab7;
+    }
+    .folders {
+      height: clamp(115px, calc(50vh - 384px), 216px);
+      overflow: auto;
+      scrollbar-width: thin;
+      border-top: 1px solid var(--line);
+      padding: 4px 10px 8px;
+    }
+    .row {
+      padding: 0 7px;
+      min-height: 38px;
+      gap: 8px;
+      border-radius: 6px;
+    }
+    .row:has(:checked) {
+      background: #edf4ff;
+    }
+    .folder,
+    .link {
+      border: none;
+      background: transparent;
+      padding: 0;
+      min-width: 0;
+    }
+    .folder {
+      text-align: left;
+      flex: 1;
+      height: 36px;
+      gap: 6px;
+    }
+    .current svg,
+    .folder svg {
+      width: 17px;
+      flex: none;
+    }
+    .folder span,
+    .truncate {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      min-width: 0;
+      flex: 1;
+    }
+    .folder small {
+      font-weight: 400;
+    }
+    .link {
+      color: var(--blue);
+      font-size: 13px;
+    }
+    .child {
+      padding-left: 28px;
+      font-size: 13px;
+      background: #f7f9fc;
+    }
+    .empty {
+      padding: 22px;
+      text-align: center;
+      color: #71819a;
+    }
+    footer {
+      position: sticky;
+      bottom: 0;
+      box-shadow: 0 -3px 15px #25385a0a;
+    }
+    .actions {
+      min-height: 76px;
+    }
+    .actions small {
+      display: block;
+      margin-top: 3px;
+    }
+    dialog {
+      width: min(740px, 94vw);
+      border-radius: 16px;
+      padding: 22px;
+      color: inherit;
+    }
+    dialog::backdrop {
+      background: #14234466;
+    }
+    h2 {
+      margin: 0;
+      font-size: 20px;
+    }
+    .bodytext,
+    #details {
+      max-height: 52vh;
+      overflow: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      margin-top: 15px;
+    }
+    .bodytext,
+    .job {
+      padding: 12px;
+      background: #f4f7fb;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-bottom: 7px;
+    }
+    #toast {
+      position: fixed;
+      bottom: 90px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #142843;
+      color: white;
+      padding: 14px;
+      border-radius: 8px;
+    }
+    @media (max-width: 1140px) {
+      main,
+      nav,
+      .actions {
+        padding-inline: 1.5%;
+      }
+      #cards {
+        gap: 9px;
+      }
+      .top {
+        padding-inline: 11px;
+      }
+      .line {
+        gap: 6px;
+      }
+      .ssd,
+      .ssd small,
+      .row small {
+        font-size: 12px;
+      }
+    }
+    @media (max-width: 980px) {
+      #cards {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .tools,
+      .actions,
+      #overview,
+      .legend {
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .actions {
+        padding-block: 8px;
+      }
+      #overview {
+        padding: 12px;
+      }
+      .legend {
+        font-size: 12px;
+      }
+    }
+    @media (max-width: 700px) {
+      #cards {
+        grid-template-columns: 1fr;
+      }
+      #stamp,
+      nav span,
+      .actions small {
+        display: none;
+      }
+      #overview .spacer {
+        flex-basis: 100%;
+      }
+      #overview small {
+        display: inline;
+        margin-right: 8px;
+      }
+      #overview strong {
+        font-size: 21px;
+      }
+      #search {
+        width: 48%;
+      }
+      .actions > div:first-child {
+        flex-basis: 70%;
+      }
+      .actions .spacer {
+        display: none;
+      }
+      nav {
+        gap: 6px;
+      }
+      .folders {
+        height: 166px;
+      }
+    }
+  </style>
+  <header>
+    <nav>
+      <svg viewBox="0 0 32 32">
+        <rect width="32" height="32" rx="9" fill="#295de2" />
+        <path
+          d="M9 15l7-7 7 7m-7-6v13M8 24h16"
+          stroke="white"
+          fill="none"
+          stroke-width="2.5"
+          stroke-linecap="round"
+        /></svg
+      ><b>Paradex</b><span>영상 업로드</span>
+      <div class="spacer"></div>
+      <small id="stamp">연결 중</small><button id="reload">↻ 새로고침</button
+      ><button id="jobs">작업 큐</button>
+    </nav>
+  </header>
+  <main>
+    <div id="overview"></div>
+    <div class="tools">
+      <strong>촬영 폴더</strong
+      ><label><input type="checkbox" id="all" />전체 선택</label>
+      <div class="spacer"></div>
+      <input
+        type="search"
+        id="search"
+        placeholder="폴더 · 에피소드 검색"
+      /><select id="filter">
+        <option value="">전체 상태</option>
+        <option value="ready">선택 가능</option>
+        <option value="active">처리 중 · 대기</option>
+        <option value="review">검토 필요</option>
+        <option value="picked">선택한 항목</option>
+      </select>
+    </div>
+    <div id="cards"></div>
+  </main>
+  <footer>
+    <div class="actions">
+      <div>
+        <b id="selected">선택 없음</b
+        ><small id="note">업로드 검증 후 SSD 원본 자동 삭제</small>
+      </div>
+      <button id="clear" class="link">선택 해제</button>
+      <div class="spacer"></div>
+      <button id="del" class="danger" disabled>업로드 없이 영구 삭제</button
+      ><button id="upload" class="primary" disabled>↑ 업로드</button>
+    </div>
+  </footer>
+  <dialog id="info">
+    <div class="line">
+      <h2 id="heading"></h2>
+      <div class="spacer"></div>
+      <button onclick="this.closest('dialog').close()">닫기</button>
+    </div>
+    <div id="details"></div>
+  </dialog>
+
+  <dialog id="confirm">
+    <h2 id="title"></h2>
+    <div class="bodytext" id="paths"></div>
+    <p id="warn"></p>
+    <input id="phrase" autocomplete="off" />
+    <div class="line" style="margin-top: 14px">
+      <button id="back">취소</button><button id="go"></button>
+    </div>
+  </dialog>
+  <div id="toast" hidden></div>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      esc = (x) =>
+        String(x).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
+    let state = { pcs: {}, queue: [] },
+      rows = [],
+      shown = [],
+      picked = new Set(),
+      expanded = new Set(),
+      groups = [],
+      timer,
+      requesting = false;
+    const sum = (a, k) => a.reduce((t, r) => t + r[k], 0);
+    function notify(text) {
+      $("toast").textContent = text;
+      $("toast").hidden = false;
+      clearTimeout(timer);
+      timer = setTimeout(() => ($("toast").hidden = true), 4500);
+    }
+    function busy(pc) {
+      return (
+        state.pcs[pc].progress !== null ||
+        state.queue.some(
+          (q) => q.pc === pc && ["waiting", "running"].includes(q.status),
+        )
+      );
+    }
+    let connected = false,
+      detail = null;
+    const pending = (q) => ["running", "waiting"].includes(q.status);
+    const gb = (n) => Math.round(n / 1e9) + " GB";
+    const size = (n) =>
+      n >= 1e9 ? (n / 1e9).toFixed(1) + " GB" : Math.ceil(n / 1e6) + " MB";
+    const colors = ["#099886", "#4178f6", "#dbe3ef", "#e96943"];
+    const folderIcon =
+      '<svg viewBox="0 0 20 18"><path fill="#83a7f5" d="M0 4Q0 1 3 1h5l3 3h7q2 0 2 2v9H0Z"/><rect y="6" width="20" height="11" rx="2" fill="#5686ed"/></svg>';
+    function combine(pc, d) {
+      const paths = new Map(),
+        occupied = new Set(
+          state.queue
+            .filter((q) => pending(q) && q.pc === pc)
+            .flatMap((q) => q.paths),
+        );
+      for (const r of d.rows) {
+        if (!paths.has(r.path)) paths.set(r.path, []);
+        paths.get(r.path).push(r);
+      }
+      return Array.from(paths, ([path, parts]) => {
+        const active = parts.flatMap((r) => r.active),
+          issues = parts.flatMap((r) => r.issues),
+          queued = parts.some((r) => occupied.has(r.disk + "/" + path));
+        const reason = active.some((a) => a[0] === "uploading")
+          ? "전송 중"
+          : active.some((a) => a[0] === "processing")
+            ? "처리 중"
+            : active.length
+              ? "대기"
+              : queued
+                ? "큐 등록"
+                : parts.some((r) => r.recent)
+                  ? "촬영 보호"
+                  : Date.now() / 1000 - d.now > 60
+                    ? "갱신 필요"
+                    : "";
+        return {
+          pc,
+          path,
+          parts,
+          id: parts
+            .map((r) => r.id)
+            .sort()
+            .join(":"),
+          active,
+          issues,
+          reason,
+          size: sum(parts, "size"),
+          count: sum(parts, "count"),
+          folder: path.replace(/^capture\//, "").split("/")[0],
+        };
+      });
+    }
+    function stats(d) {
+      const s = (d.progress || d.last)?.summary || {};
+      return [
+        s.completed || 0,
+        (s.processing || 0) + (s.uploading || 0),
+        (s.pending || 0) + (s.paused || 0),
+        s.failed || 0,
+      ];
+    }
+    const total = (a) => a.reduce((x, y) => x + y, 0),
+      pct = (a) => (total(a) ? Math.floor((100 * a[0]) / total(a)) + "%" : "—");
+    function bar(a) {
+      return `<div class=bar>${a.map((n, i) => `<i style="width:${(100 * n) / (total(a) || 1)}%;background:${colors[i]}"></i>`).join("")}</div>`;
+    }
+    function check(a) {
+      const ix = groups.push(a) - 1,
+        avail = a.filter((r) => !r.reason),
+        n = avail.filter((r) => picked.has(r.id)).length;
+      return `<input type=checkbox aria-label="선택" data-ix="${ix}" ${!avail.length ? "disabled" : n === avail.length ? "checked" : n ? "data-mixed" : ""}>`;
+    }
+    function folder(pc, name, a) {
+      const key = JSON.stringify([pc, name]),
+        open = expanded.has(key),
+        ix = groups.push(key) - 1;
+      const issue = a.some((r) => r.issues.length),
+        live = a.find((r) => ["전송 중", "처리 중"].includes(r.reason));
+      return (
+        `<div class=row>${check(a)}<button class=folder aria-expanded="${open}" data-toggle="${ix}" title="${esc(name)}">${open ? "⌄" : "›"} ${folderIcon}<span>${esc(name)}</span><small>${a.length}건</small></button>${issue ? "<small class=bad>검토</small>" : live ? "<small class=ok>진행 중</small>" : a.every((r) => r.reason) ? "<small>잠김</small>" : ""}<small>${size(sum(a, "size"))}</small></div>` +
+        (open
+          ? a
+              .map(
+                (r) =>
+                  `<label class="row child" title="${esc([r.path, ...r.issues].join("\n"))}">${check([r])}<span class=truncate>${esc(r.path.replace(/^capture\//, "").slice(name.length + 1) || name)}</span><small class="${r.issues.length ? "bad" : ""}">${r.reason || (r.issues.length ? "검토" : r.count + "개 영상")}</small><small>${size(r.size)}</small></label>`,
+              )
+              .join("")
+          : "")
+      );
+    }
+    function currentFolders(pc) {
+      // Stay visible even when a search hides the running episodes.
+      const items = rows.filter(
+        (r) =>
+          r.pc === pc &&
+          r.active.some(
+            ([stage]) => stage === "processing" || stage === "uploading",
+          ),
+      );
+      if (!items.length) return "";
+      const common = items.every((r) => r.folder === items[0].folder)
+        ? items[0].folder
+        : "";
+      const title = items.map((r) => r.path).join("\n");
+      const lines = items.map((r) => {
+        const stages = r.active.map((a) => a[0]);
+        const label = [
+          stages.includes("processing") && "처리",
+          stages.includes("uploading") && "전송",
+        ]
+          .filter(Boolean)
+          .join("·");
+        const path = r.path.replace(/^capture\//, "");
+        const name = common ? path.slice(common.length + 1) || common : path;
+        return `<span class=line><b>${label} 중</b><span class=truncate>${esc(name)}</span></span>`;
+      });
+      return `<button class=current data-pc="${pc}" title="${esc(title)}"><span class=line>${folderIcon}<span class=truncate>${esc(common || "현재 작업 폴더")}</span>›</span>${lines.join("")}</button>`;
+    }
+    function card(pc, d) {
+      const a = stats(d),
+        disks = Object.values(d.disks),
+        used = sum(disks, "used"),
+        free = sum(disks, "free"),
+        cap = sum(disks, "total"),
+        folders = new Map();
+      for (const r of shown.filter((r) => r.pc === pc)) {
+        if (!folders.has(r.folder)) folders.set(r.folder, []);
+        folders.get(r.folder).push(r);
+      }
+      const tag = d.error
+        ? "연결 오류"
+        : !d.now
+          ? "연결 중"
+          : d.progress
+            ? "진행 중"
+            : busy(pc)
+              ? "큐 등록"
+              : a[3]
+                ? "검토 필요"
+                : total(a) && a[0] === total(a)
+                  ? "완료"
+                  : "대기";
+      return `<article><div class=top>
+<div class=line>${check(Array.from(folders.values()).flat())}<strong>${pc}</strong><small>${folders.size}폴더</small><span class="tag ${d.progress ? "live" : ""}">${tag}</span><div class=spacer></div><b class=percent>${pct(a)}</b></div>
+${bar(a)}
+<div class=line><small><b class=ok>${a[0]} / ${total(a)}</b> 완료</small><small>진행 ${a[1]}</small><small>대기 ${a[2]}</small><small class="${a[3] ? "bad" : ""}">실패 ${a[3]}</small><div class=spacer></div><button class=link data-pc="${pc}">상세 ›</button></div>
+${currentFolders(pc)}
+<div class="line ssd" title="두 저장 경로 합계 · 여유 공간은 시스템 예약분 제외"><b>SSD</b>${cap ? `<span>${gb(used)} / ${gb(cap)} 사용</span><div class=bar><i style="width:${(100 * used) / cap}%;${free < cap * 0.1 ? "background:#e96943" : ""}"></i></div><small class="${free < cap * 0.1 ? "bad" : ""}">${gb(free)} 남음</small>` : "조회 대기"}</div></div>
+<div class=folders id="${pc}">${Array.from(folders, ([name, list]) => folder(pc, name, list)).join("") || `<div class=empty>${esc(d.error || (!d.now ? "조회 중" : "표시할 폴더 없음"))}</div>`}</div></article>`;
+    }
+    function choose(a, value) {
+      for (const r of a) if (!r.reason) picked[value ? "add" : "delete"](r.id);
+      draw();
+    }
+    function draw() {
+      let pcs = Object.entries(state.pcs),
+        a = [0, 0, 0, 0],
+        live = 0;
+      rows = pcs.flatMap(([pc, d]) => {
+        stats(d).forEach((x, i) => (a[i] += x));
+        if (d.progress) live++;
+        return combine(pc, d);
+      });
+      const sel = rows.filter((r) => !r.reason && picked.has(r.id));
+      if (sel.length !== picked.size)
+        notify("목록이 변경된 항목은 선택 해제했습니다.");
+      picked = new Set(sel.map((r) => r.id));
+      shown = rows.filter(
+        (r) =>
+          r.path
+            .toLowerCase()
+            .includes($("search").value.trim().toLowerCase()) &&
+          {
+            "": true,
+            ready: !r.reason,
+            active: r.active.length || r.reason === "큐 등록",
+            review: r.issues.length,
+            picked: picked.has(r.id),
+          }[$("filter").value],
+      );
+      $("overview").innerHTML =
+        `<div><small>PC별 최근 작업 · 완료율</small><strong>${pct(a)}</strong></div><div class=spacer><div class=legend>${a.map((n, i) => `<span><i class=dot style="background:${colors[i]}"></i>${["완료", "진행", "대기·보류", "실패"][i]} <b>${n.toLocaleString()}</b></span>`).join("")}<div class=spacer></div><b>총 ${total(a).toLocaleString()}개 영상</b></div>${bar(a)}</div><div><small>작업 중인 PC</small><strong>${live}</strong> / ${pcs.length}대</div>`;
+      groups = [];
+      const scroll = pcs.map(([pc]) => $(pc)?.scrollTop || 0);
+      $("cards").innerHTML = pcs.map(([pc, d]) => card(pc, d)).join("");
+      pcs.forEach(([pc], i) => ($(pc).scrollTop = scroll[i]));
+      document
+        .querySelectorAll("[data-mixed]")
+        .forEach((el) => (el.indeterminate = true));
+      const avail = shown.filter((r) => !r.reason),
+        n = avail.filter((r) => picked.has(r.id)).length;
+      $("all").disabled = !avail.length;
+      $("all").checked = n > 0 && n === avail.length;
+      $("all").indeterminate = n > 0 && n < avail.length;
+      $("jobs").textContent = "작업 큐 · " + state.queue.filter(pending).length;
+      $("selected").textContent = sel.length
+        ? `${sel.length}건 선택 · 영상 ${sum(sel, "count")}개 · ${size(sum(sel, "size"))}`
+        : "선택 가능 " + avail.length + "건";
+      $("clear").hidden = !sel.length;
+      $("upload").disabled = !connected || !sel.length;
+      const blocked = sel.some((r) => busy(r.pc));
+      $("del").disabled = $("upload").disabled || blocked;
+      $("note").textContent = blocked
+        ? "작업 중인 PC는 큐 추가만 가능합니다."
+        : "업로드 검증 후 SSD 원본 자동 삭제";
+      if ($("info").open) showDetails(detail);
+    }
+    function showDetails(pc) {
+      const labels = {
+        running: "진행",
+        waiting: "대기",
+        done: "완료",
+        failed: "실패",
+      };
+      detail = pc;
+      $("heading").textContent = pc
+        ? pc + " · 최근 작업"
+        : "작업 큐 · 이 화면에서 등록한 작업";
+      const d = state.pcs[pc];
+      const jobs = state.queue
+        .filter((q) => !pc || pc === q.pc)
+        .map(
+          (q) =>
+            `<div class=job><b>${q.pc} · ${q.action === "delete" ? "삭제" : "업로드"} · ${labels[q.status]} · ${size(q.size)}</b> ${q.status === "waiting" && q.action === "upload" ? `<button data-cancel="${q.id}">대기 취소</button>` : ""}<details><summary>경로 ${q.paths.length}개</summary>${esc(q.paths.join("\n"))}</details>${esc(q.message)}</div>`,
+        )
+        .join("");
+      const work = pc
+        ? rows
+            .filter(
+              (r) =>
+                r.pc === pc && (r.active.length || r.issues.length || r.reason),
+            )
+            .sort(
+              (x, y) =>
+                Number(y.active.some((a) => a[0] !== "pending")) -
+                Number(x.active.some((a) => a[0] !== "pending")),
+            )
+            .map(
+              (r) =>
+                `<div class=job><b>${esc(r.path)} · ${r.reason}</b><div class=bad>${esc(r.issues.join("\n"))}</div>${esc(r.active.map(([s, n, m]) => ({ pending: "대기", processing: "처리", uploading: "전송" })[s] + " " + n + "% " + m).join("\n"))}</div>`,
+            )
+            .join("")
+        : "";
+      $("details").innerHTML =
+        (pc
+          ? esc(d.error || (d.progress || d.last)?.run || "")
+          : "기존 업로드는 PC별 상세에서 확인하세요.") +
+        (jobs + work || "<div class=empty>표시할 작업 없음</div>");
+      if (!$("info").open) $("info").showModal();
+    }
+    $("jobs").onclick = () => showDetails(null);
+    $("details").onclick = (e) => {
+      if (e.target.dataset.cancel)
+        send({ action: "cancel", id: e.target.dataset.cancel })
+          .then(poll)
+          .catch((e) => alert(e.message));
+    };
+    $("cards").onchange = (e) =>
+      choose(groups[e.target.dataset.ix], e.target.checked);
+    $("cards").onclick = (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      if (b.dataset.pc) return showDetails(b.dataset.pc);
+      const key = groups[b.dataset.toggle];
+      expanded[expanded.has(key) ? "delete" : "add"](key);
+      draw();
+    };
+    $("search").oninput = $("filter").onchange = draw;
+
+    async function poll() {
+      if (requesting) return;
+      requesting = true;
+      try {
+        let res = await fetch("/api/state");
+        if (!res.ok) throw Error(res.status);
+        state = await res.json();
+        connected = true;
+        draw();
+        let dates = Object.values(state.pcs)
+          .map((d) => d.now)
+          .filter(Boolean);
+        $("stamp").textContent = dates.length
+          ? "최근 조회 " +
+            new Date(Math.max(...dates) * 1000).toLocaleTimeString("ko-KR")
+          : "연결 중";
+      } catch (e) {
+        connected = false;
+        $("stamp").textContent = "서버 연결 끊김";
+        $("del").disabled = $("upload").disabled = true;
+      } finally {
+        requesting = false;
+      }
+    }
+    async function send(data) {
+      const res = await fetch("/api/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Paradex": "queue" },
+        body: JSON.stringify(data),
+      });
+      if (!res.ok)
+        throw Error(
+          (await res.json().catch(() => ({}))).error ||
+            "요청 실패 " + res.status,
+        );
+    }
+    $("all").onchange = (e) => choose(shown, e.target.checked);
+    $("clear").onclick = () => {
+      picked.clear();
+      draw();
+    };
+    $("reload").onclick = () =>
+      send({ action: "refresh" })
+        .then(() => {
+          notify("6대 SSD 다시 조회 중");
+          setTimeout(poll, 1800);
+        })
+        .catch((e) => notify(e.message));
+    function confirmAction(op) {
+      const del = op === "delete",
+        sel = rows.filter((r) => picked.has(r.id)),
+        parts = sel.flatMap((r) => r.parts),
+        ids = parts.map((r) => r.id),
+        phrase = "DELETE " + ids.length;
+      $("title").textContent =
+        (del ? "SSD에서 영구 삭제" : "업로드 큐 추가") +
+        " · " +
+        size(sum(sel, "size"));
+      $("paths").textContent = parts
+        .map(
+          (r) =>
+            r.pc +
+            " / " +
+            r.disk +
+            " / " +
+            r.path +
+            " (" +
+            r.count +
+            "개 영상)",
+        )
+        .join("\n");
+      $("warn").textContent = del
+        ? "실제 경로 " +
+          ids.length +
+          "개입니다. NAS로 전송하지 않고 위 SSD 영상을 영구 삭제합니다. 복구할 수 없습니다. 확인하려면 " +
+          phrase +
+          " 를 입력하세요."
+        : "선택한 영상만 NAS에 전송합니다. 프레임과 체크섬 검증 후 SSD 원본을 삭제합니다. 실패한 원본은 유지됩니다.";
+      $("phrase").hidden = !del;
+      $("phrase").value = "";
+      $("phrase").placeholder = phrase;
+      $("go").textContent = del ? "영구 삭제" : "업로드 시작";
+      $("go").className = del ? "danger" : "primary";
+      $("go").disabled = del;
+      $("phrase").oninput = () =>
+        ($("go").disabled = $("phrase").value !== phrase);
+      $("go").onclick = async () => {
+        $("go").disabled = true;
+        try {
+          await send({ action: op, ids, confirm: $("phrase").value });
+          sel.forEach((r) => picked.delete(r.id));
+          notify("작업을 등록했습니다.");
+        } catch (e) {
+          notify(e.message);
+        } finally {
+          $("confirm").close();
+          poll();
+        }
+      };
+      $("confirm").showModal();
+    }
+    $("upload").onclick = () => confirmAction("upload");
+    $("del").onclick = () => confirmAction("delete");
+    $("back").onclick = () => $("confirm").close();
+    poll();
+    setInterval(poll, 4000);
+  </script>
+</html>

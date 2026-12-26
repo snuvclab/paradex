@@ -22,7 +22,7 @@ from paradex.utils.file_io import find_latest_index
 from paradex.dataset_acqusition.text_annotation import CaptureKeyboard
 from paradex.utils.system import get_pc_list, network_info
 from paradex.io.robot_controller.inspire_f1_tactile_plotter import InspireF1RealtimeTactilePlotter
-from paradex.io.streamdeck_pedal import MiddlePedalState
+from paradex.io.streamdeck_pedal import MiddlePedalState, SoloPedalState
 
 EXCLUDED_PCS = {}
 camera_pc_list = [pc for pc in get_pc_list() if pc not in EXCLUDED_PCS]
@@ -39,6 +39,10 @@ parser.add_argument('--hand-side', choices=['right', 'left', 'bimanual'], defaul
 parser.add_argument(
     '--pedal', action='store_true',
     help='Use the middle Stream Deck pedal for unimanual arm/hand teleop: hold=enable, release=pause. Bimanual always uses the pedal.',
+)
+parser.add_argument(
+    '--solo', action='store_true',
+    help='Outer pedal presses: left=capture, right=save; during text annotation left=y, right=invalid. Middle pedal keeps its existing teleop behavior.',
 )
 vive_group = parser.add_mutually_exclusive_group()
 vive_group.add_argument(
@@ -94,15 +98,17 @@ parser.add_argument(
 parser.add_argument('--arm', type=str, default="xarm",
                     help="Arm controller name. Use 'none' (or empty) to disable arm control.")
 parser.add_argument('--hand', type=str, default="allegro_v5",
-                    help="Hand controller/retargetor name. Use 'none' for arm-only teleop; 'allegro_v5' with --allegro-retarget direct|dexpilot|legacy-0818; 'wuji' for optimization, 'wuji_direct' for direct mapping, or 'wuji_hybrid' for opt thumb + direct fingers.")
+                    help="Hand controller/retargetor name. Use 'none' for arm-only teleop; 'allegro_v5' with --allegro-retarget calibrated|direct|dexpilot|legacy-0818; 'wuji' for optimization, 'wuji_direct' for direct mapping, or 'wuji_hybrid' for opt thumb + direct fingers.")
 parser.add_argument('--hand-left', '--hand_left', default=None,
                     help="Left hand controller/retargetor (bimanual only). Defaults to --hand; use 'none' to disable.")
 parser.add_argument('--hand-right', '--hand_right', default=None,
                     help="Right hand controller/retargetor (bimanual only). Defaults to --hand; use 'none' to disable.")
 parser.add_argument(
-    '--allegro-retarget', choices=['direct', 'dexpilot', 'legacy-0818'], default='direct',
-    help='Allegro V5 only: direct MANUS angles (default), dexpilot optimization (right hand), or legacy-0818 mapping from fe18720cf.',
+    '--allegro-retarget', choices=['calibrated', 'direct', 'dexpilot', 'legacy-0818'], default='calibrated',
+    help='Allegro V5 only: saved seven-anchor calibration (default, right hand), original direct MANUS angles, dexpilot optimization, or legacy-0818 mapping.',
 )
+parser.add_argument('--allegro-calibration', default=None,
+                    help='Anchor JSON for calibrated mode; defaults to ~/shared_data/retargeter_alignment/allegro/pinch_recalibration/anchors.json. Loaded once at startup.')
 parser.add_argument('--allegro-thumb-distal-mapping', choices=['sine', 'linear'], default='linear',
                     help='Allegro V5 direct only: linear maps MANUS DIP degrees 1:1 with joint limits (default); sine restores the previous thumb-tip curve.')
 parser.add_argument('--capture_root', type=str, default="snapgrasp")
@@ -182,13 +188,18 @@ parser.add_argument(
 )
 parser.add_argument(
     '--inspire-retarget',
-    choices=['manus', 'dexpilot'],
-    default='manus',
+    choices=['calibrated', 'manus', 'dexpilot'],
+    default='calibrated',
     help=(
-        "Inspire finger retargeting: 'manus' maps MANUS ergonomics angles "
+        "Inspire finger retargeting: 'calibrated' uses saved per-side UI poses (default; "
+        "sides without saved poses retain MANUS); 'manus' maps MANUS ergonomics angles "
         "(with the thumb lock); 'dexpilot' runs AnyTeleop-style fingertip "
         "vector optimization with a glove thumb-IP bend blend."
     ),
+)
+parser.add_argument(
+    '--inspire-calibration',
+    help='Calibration root containing left/ and right/ pose directories (default: ~/shared_data/retargeter_alignment/inspire_dftp). Explicit roots require saved poses for each active Inspire side.',
 )
 parser.add_argument(
     '--inspire-thumb-bend-weight',
@@ -222,7 +233,7 @@ parser.add_argument(
     default=1000.0,
     help='Raw tactile magnitude represented by the maximum arrow length.',
 )
-parser.add_argument('--vive-arm-smoothing-ms', type=float, default=0,
+parser.add_argument('--vive-arm-smoothing-ms', type=float, default=80.0,
                     help='VIVE arm position/rotation smoothing time constant in ms (default 80; 0 disables).')
 parser.add_argument('--xarm-servo-api' , choices=["cartesian_aa", "angle_j"], default="cartesian_aa")
 parser.add_argument('--teleop-control-mode', choices=['split', 'shared'], default='split',
@@ -348,8 +359,13 @@ if args.dynamic_name:
 
 allegro_teleop_diagnostic_path = None
 if args.allegro_teleop_log is not None:
-    if args.hand not in allegro_v5_hands or args.hand_side != 'right':
-        parser.error('--allegro-teleop-log currently requires --hand allegro_v5 and --hand-side right.')
+    allegro_right = (
+        args.hand_side == 'right' and args.hand in allegro_v5_hands
+    ) or (
+        args.hand_side == 'bimanual' and args.hand_right in allegro_v5_hands
+    )
+    if not allegro_right:
+        parser.error('--allegro-teleop-log requires an Allegro V5 right hand.')
     if args.allegro_teleop_log == 'auto':
         diagnostic_name = datetime.now().strftime('allegro_teleop_%Y%m%d_%H%M%S.npz')
         allegro_teleop_diagnostic_path = (
@@ -361,7 +377,11 @@ if args.allegro_teleop_log is not None:
 
 
 unimanual_pedal = args.pedal and args.hand_side != "bimanual"
-pedal_state = MiddlePedalState() if args.pedal or args.hand_side == "bimanual" else None
+pedal_state = (
+    SoloPedalState(on_press=capture_keyboard.handle_pedal) if args.solo
+    else MiddlePedalState() if args.pedal or args.hand_side == "bimanual"
+    else None
+)
 if pedal_state is not None:
     atexit.register(pedal_state.close)
 
@@ -408,10 +428,12 @@ try:
         arm_kwargs={"servo_api": args.xarm_servo_api} if args.arm == "xarm" else None,
         hand_scale=args.hand_scale,
         inspire_retarget=args.inspire_retarget,
+        inspire_calibration=args.inspire_calibration,
         inspire_thumb_bend_weight=args.inspire_thumb_bend_weight,
         inspire_thumb_full_bend_deg=args.inspire_thumb_full_bend_deg,
         allegro_retarget=args.allegro_retarget,
         allegro_thumb_distal_mapping=args.allegro_thumb_distal_mapping,
+        allegro_calibration=args.allegro_calibration,
         hand_command_rate_hz=(
             args.allegro_command_rate_hz
             if 'allegro_v5' in active_hands.values() and args.allegro_command_rate_hz > 0.0
@@ -429,6 +451,11 @@ except Exception:
     if pedal_state is not None:
         pedal_state.close()
     raise
+
+# The outer pedal and terminal 's' both freeze camera trigger pulses in their
+# input thread. Teleop worker shutdown and writer flush can then take time
+# without adding those seconds to the recorded videos.
+capture_keyboard.on_stop = cs.freeze_recording_boundary
 
 if allegro_teleop_diagnostic_path is not None:
     print(f"Allegro teleop diagnostic will be saved to: {allegro_teleop_diagnostic_path}")

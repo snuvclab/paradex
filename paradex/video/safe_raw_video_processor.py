@@ -1,6 +1,6 @@
 """Verified NAS uploads; delete matching local videos only after verified publication.
 
-Encode on captures1, validate every output frame, copy to a hidden NAS staging
+Pass H.264 through unchanged or encode MJPEG on captures1, validate every output frame, copy to a hidden NAS staging
 file, verify SHA-256, preserve any old destination, then atomically publish.
 Damaged/truncated inputs go to recovery/videos rather than the normal videos.
 Use --keep-raw to retain local videos even after successful verification.
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 import fcntl
 import hashlib
@@ -366,20 +366,28 @@ class SafeUploader:
             relative = source.relative_to(root)
             episode = self.nas / relative.parents[2]
             reference = reference_timestamps(episode)
-            self.update(key, total_frames=raw['count'], message='Encoding on captures1; RAW RETAINED', progress=5)
-            with self.space(max(before[2] * 2, GIB)):
-                work = self.scratch / self.run
-                work.mkdir(parents=True, exist_ok=True)
-                output = work / (job_id + '.avi')
-                strict_log = self.run_dir / (job_id + '.ffmpeg.log')
-                returncode = self.encode(source, output, strict_log, strict=True)
-                recovered = returncode != 0
-                if recovered:
-                    self.update(key, message='Strict decode failed; recovering readable frames; RAW RETAINED')
-                    output = work / (job_id + '.recovered.avi')
-                    result = self.encode(source, output, self.run_dir / (job_id + '.recovery.log'), strict=False)
-                    if result:
-                        raise RuntimeError('Source cannot be fully decoded; raw and recovery files retained')
+            direct = raw['codec_name'] == 'h264'
+            if direct and (raw['diagnostics'] or has_open_writer(source)):
+                raise RuntimeError('H.264 probe errors or active writer; original retained')
+            self.update(key, total_frames=raw['count'], progress=5,
+                        message='Checking H.264 without re-encoding' if direct else 'Encoding on captures1; RAW RETAINED')
+            with nullcontext() if direct else self.space(max(before[2] * 2, GIB)):
+                if direct:
+                    output = source
+                    recovered = False
+                else:
+                    work = self.scratch / self.run
+                    work.mkdir(parents=True, exist_ok=True)
+                    output = work / (job_id + '.avi')
+                    strict_log = self.run_dir / (job_id + '.ffmpeg.log')
+                    returncode = self.encode(source, output, strict_log, strict=True)
+                    recovered = returncode != 0
+                    if recovered:
+                        self.update(key, message='Strict decode failed; recovering readable frames; RAW RETAINED')
+                        output = work / (job_id + '.recovered.avi')
+                        result = self.encode(source, output, self.run_dir / (job_id + '.recovery.log'), strict=False)
+                        if result:
+                            raise RuntimeError('Source cannot be fully decoded; raw and recovery files retained')
                 self.check_stop()
                 self.update(key, progress=65, message='Decoding every encoded frame for validation')
                 encoded = probe(output, decode=True)
@@ -405,10 +413,12 @@ class SafeUploader:
                 nas_space = os.statvfs(str(target.parent))
                 if nas_space.f_bavail * nas_space.f_frsize < output.stat().st_size + self.reserve_bytes:
                     raise RuntimeError('NAS space insufficient; originals retained')
+                if direct and (signature(source) != before or has_open_writer(source)):
+                    raise RuntimeError('Source changed before transfer')
                 checksum = file_hash(output)
                 stage = target.with_name('.' + target.name + '.' + self.run + '.uploading')
                 details = {'source': str(source), 'source_signature': before, 'source_info': raw,
-                           'encoded_info': encoded, 'timestamp_reference': reference, 'warnings': warnings,
+                           'reencoded': not direct, 'encoded_info': encoded, 'timestamp_reference': reference, 'warnings': warnings,
                            'recovered_needs_review': recovered, 'destination': str(target),
                            'sha256': checksum, 'raw_retained': True, 'run': self.run}
                 write_json(record, details)
@@ -420,7 +430,8 @@ class SafeUploader:
                 write_json(record, details)
                 write_json(verified_record, details)
                 # Only our generated scratch output is removed, after NAS byte verification.
-                output.unlink()
+                if not direct:
+                    output.unlink()
                 self.finish_verified(key, details, record, verified_record, nas_signature)
         except InterruptedError as exc:
             self.update(key, status='paused', message=str(exc))

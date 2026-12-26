@@ -187,3 +187,24 @@ def test_side_panel_refresh_reuses_latest_camera_grid():
         combined = preview._latest_display
     assert np.all(combined[:, :40] == 0)
     assert np.all(combined[:, 50:] == 9)
+
+
+def test_preview_discovers_recovered_camera_without_restarting_gui():
+    class RecoveringReader(FakeReader):
+        def refresh_camera_names(self):
+            self.camera_names = ['camera-1', '26256735']
+
+        def get_preview(self, camera_name):
+            return np.zeros((10, 10, 3), dtype=np.uint8)
+
+    preview = CapturePcPreviewGui(
+        pc_list=['capture16'], reader_factory=RecoveringReader,
+        host_lookup=lambda _: '127.0.0.1',
+    )
+    preview._connect_readers()
+    images, _ = preview._collect_frames()
+    assert 'capture16:26256735' not in images
+    preview._refresh_after['capture16'] = 0
+    preview._connect_readers()
+    images, _ = preview._collect_frames()
+    assert 'capture16:26256735' in images

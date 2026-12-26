@@ -264,6 +264,11 @@ class InspireControllerIP:
         
     def move_hand(self):
         self.fps = 50
+        # Reading every tactile region takes roughly 0.1 s on this Modbus
+        # connection. Do it at most 5 Hz so angle commands are not held behind a
+        # full tactile scan on every nominal 50 Hz control tick.
+        next_tactile_poll = 0.0
+        cached_tactile = None
         # self.open_modbus()
         self.hand_lock = Lock()
 
@@ -288,8 +293,9 @@ class InspireControllerIP:
 
             current_hand_angles = np.asarray(self.read6('angleAct'))
             current_force = np.asarray(self.read6('forceAct'))
-            if self.tactile:
-                current_tactile = np.asarray(self.read_all_tactile())
+            if self.tactile and time.monotonic() >= next_tactile_poll:
+                cached_tactile = self.read_all_tactile_raw()
+                next_tactile_poll = time.monotonic() + 0.2
             # current_action = np.asarray(self.read6('angleSet'))
             with self.lock:
                 if self.capture_path is not None:
@@ -298,8 +304,8 @@ class InspireControllerIP:
                     # self.data["time"].append(start_time)
                     self.data["action"].append(action.copy())
                     self.data["force"].append(current_force.copy())
-                    if self.tactile:
-                        self.data["tactile"].append(current_tactile.copy())
+                    if self.tactile and cached_tactile is not None:
+                        self.data["tactile"].append(cached_tactile.copy())
 
                 # if self.tactile:
                 #     self.latest_tactile = current_tactile

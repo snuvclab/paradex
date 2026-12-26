@@ -39,7 +39,7 @@ class TimestampMonitor():
                 f"Failed to connect timestamp camera {self.name}: {self._connection_error}"
             ) from self._connection_error
 
-    def start(self, save_path=None):
+    def start(self, save_path=None, warmup_frames=0):
         if self.event["start"].is_set():
             self.event["error"].set()
             self.event["error_reset"].clear()
@@ -51,6 +51,9 @@ class TimestampMonitor():
             print(f"[WARNING] Camera {self.name} is in ERROR state. Resetting error state.")
             return
         
+        self.warmup_frames = warmup_frames
+        self.skipped = 0
+        self.warmup_ids = []
         self.last_frame_id = 0 # Start with 1
         self.last_timestamp = 0.0
         
@@ -133,6 +136,10 @@ class TimestampMonitor():
                 self.last_timestamp = frame_data["pc_time"]
                 
                 if save_timestamps:
+                    if self.skipped < self.warmup_frames:
+                        self.warmup_ids.append(self.last_frame_id)
+                        self.skipped += 1
+                        continue
                     self.data["timestamp"].append(self.last_timestamp)
                     self.data["frame_id"].append(self.last_frame_id)
 
@@ -155,6 +162,15 @@ class TimestampMonitor():
         self.event["acquisition"].clear()
         
         if save_timestamps:
+            if self.warmup_frames:
+                ids = np.asarray(self.data["frame_id"], dtype=np.int64)
+                self.data["hardware_frame_id"] = ids
+                # Rebase for 1-based consumers without hiding missing IDs.
+                # GigE block IDs keep increasing between episodes. Account for
+                # the 65535 -> 1 rollover in long-lived acquisition sessions.
+                steps = np.diff(ids)
+                steps[steps < -32767] += 65535
+                self.data["frame_id"] = np.cumsum(np.r_[1, steps]) if len(ids) else ids
             for name, value in self.data.items():                     
                 np.save(os.path.join(self.save_path, f"{name}.npy"), np.array(value))
             

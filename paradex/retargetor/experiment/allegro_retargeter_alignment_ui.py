@@ -40,7 +40,6 @@ from paradex.retargetor.allegro_alignment import (
     feedback_to_urdf_qpos,
     retargeter_action_to_live_controller_qpos,
     retargeter_action_to_urdf_qpos,
-    urdf_qpos_from_hand_qpos,
     urdf_qpos_to_retargeter_action,
 )
 from paradex.retargetor.hand_regargetor import (
@@ -197,6 +196,9 @@ class AllegroRetargeterAlignmentStudio:
         hand_name: str = "allegro_v5",
         retargeter_mode: str = "direct",
         allegro_thumb_distal_mapping: str = "linear",
+        preview_joint_contract: Mapping[str, tuple[str, float, float]] | None = None,
+        hand_command_limits: Mapping[str, tuple[float, float]] | None = None,
+        preview_max_mesh_faces: int | None = None,
     ):
         self.urdf_path = urdf_path.resolve()
         self.output_root = output_root
@@ -213,6 +215,9 @@ class AllegroRetargeterAlignmentStudio:
         self.hand_name = hand_name
         self.retargeter_mode = retargeter_mode
         self.allegro_thumb_distal_mapping = allegro_thumb_distal_mapping
+        self.preview_joint_contract = dict(preview_joint_contract or {
+            name: (name, 1.0, 0.0) for name in ALLEGRO_URDF_JOINT_NAMES
+        })
         self.retargeter = _make_retargeter(hand_name, retargeter_mode, allegro_thumb_distal_mapping)
         self.lock = threading.Lock()
         self._syncing_sliders = False
@@ -239,14 +244,34 @@ class AllegroRetargeterAlignmentStudio:
         # This is a hand-only URDF.  The ``include_arm_meshes=False`` option
         # filters meshes using F1-specific link names and would hide every
         # Allegro mesh, so keep all meshes visible here.
-        self.viewer.add_robot("allegro", str(self.urdf_path), include_arm_meshes=True)
+        self.viewer.add_robot(
+            "allegro", str(self.urdf_path), include_arm_meshes=True,
+            max_mesh_faces=preview_max_mesh_faces,
+        )
         # ``RobotModule`` stores the kinematic state, whereas
         # ``ViserRobotModule`` additionally pushes transforms to browser mesh
         # frames.  Keep both references and always update through the latter.
         self.viser_robot = self.viewer.robot_dict["allegro"]
         self.robot = self.viser_robot.urdf
         self.urdf_joint_names = tuple(self.robot.get_joint_names())
-        self.joint_limits = self.robot.get_joint_limits()
+        model_limits = self.robot.get_joint_limits()
+        self.joint_limits = dict(model_limits)
+        if set(self.preview_joint_contract) != set(ALLEGRO_URDF_JOINT_NAMES):
+            raise ValueError("Preview joint contract must map all 16 Allegro joints.")
+        if len({item[0] for item in self.preview_joint_contract.values()}) != 16:
+            raise ValueError("Preview hand joint names must be unique.")
+        for name, (preview_name, gain, offset) in self.preview_joint_contract.items():
+            if (preview_name not in model_limits or not np.isfinite(gain) or gain <= 0
+                    or not np.isfinite(offset)):
+                raise ValueError(f"Invalid preview joint mapping for {name}.")
+            lower, upper = model_limits[preview_name]
+            lower, upper = (lower - offset) / gain, (upper - offset) / gain
+            if hand_command_limits is not None:
+                command_lower, command_upper = hand_command_limits[name]
+                lower, upper = max(lower, command_lower), min(upper, command_upper)
+            if lower > upper:
+                raise ValueError(f"No usable joint range for {name}.")
+            self.joint_limits[name] = (float(lower), float(upper))
         # Some Allegro joints (notably thumb_base) do not allow zero.  Keep
         # the pre-feedback preview within the URDF limits so Viser can create
         # its sliders before the first physical state arrives.
@@ -557,8 +582,15 @@ class AllegroRetargeterAlignmentStudio:
 
     def _update_robot(self) -> None:
         with self.lock:
-            qpos = urdf_qpos_from_hand_qpos(self.hand_qpos, self.urdf_joint_names)
+            qpos = self._preview_qpos(self.hand_qpos)
         self.viser_robot.update_cfg(qpos)
+
+    def _preview_qpos(self, hand_qpos: Mapping[str, float]) -> np.ndarray:
+        mapped = {
+            preview_name: gain * float(hand_qpos[name]) + offset
+            for name, (preview_name, gain, offset) in self.preview_joint_contract.items()
+        }
+        return np.asarray([mapped.get(name, 0.0) for name in self.urdf_joint_names], dtype=np.float64)
 
     def _refresh_pose_notice(self) -> None:
         self.out_of_limit_joints = tuple(
@@ -1040,7 +1072,7 @@ class AllegroRetargeterAlignmentStudio:
         hand_qpos = feedback_to_urdf_qpos(values, names)
         sample_dir = _sample_name(self.output_root)
         sample_dir.mkdir(parents=True, exist_ok=False)
-        full_qpos = urdf_qpos_from_hand_qpos(hand_qpos, self.urdf_joint_names)
+        full_qpos = self._preview_qpos(hand_qpos)
 
         robot = {
             "model": "allegro",

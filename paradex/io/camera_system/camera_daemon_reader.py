@@ -30,6 +30,15 @@ class CameraDaemonReader:
     ) -> None:
         self.base_url = "http://{}:{}".format(host, int(port))
         self.request_timeout = float(request_timeout)
+        self.camera_names = []
+        self.refresh_camera_names()
+        if not self.camera_names:
+            raise CameraDaemonReaderError(
+                "No cameras reported by {}".format(self.base_url)
+            )
+
+    def refresh_camera_names(self) -> None:
+        """Rediscover loaded cameras after a daemon reload or session change."""
         status = self._get_json("/cameras")
         self.backend = str(status.get("backend", "unknown"))
         self.camera_names = [
@@ -37,10 +46,6 @@ class CameraDaemonReader:
             for camera in status.get("cameras", [])
             if camera.get("name") is not None
         ]
-        if not self.camera_names:
-            raise CameraDaemonReaderError(
-                "No cameras reported by {}".format(self.base_url)
-            )
 
     def _open(self, path: str):
         request = Request(self.base_url + path, headers={"Cache-Control": "no-cache"})

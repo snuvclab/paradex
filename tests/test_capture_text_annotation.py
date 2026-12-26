@@ -51,6 +51,50 @@ def test_blank_and_closed_input_skip_without_creating_file(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+def test_solo_pedal_routes_capture_save_and_annotation(tmp_path):
+    events={'c':threading.Event(),'s':threading.Event()}
+    keyboard=m.CaptureKeyboard(events,input_fn=lambda: None,output=lambda s:None)
+    keyboard.handle_pedal('left')
+    assert events['c'].is_set() and not events['s'].is_set()
+    events['c'].clear()
+    keyboard.handle_pedal('right')
+    assert events['s'].is_set() and not events['c'].is_set()
+    events['s'].clear()
+    for side, expected in (('left','y'),('right','invalid')):
+        thread=threading.Thread(target=keyboard.annotate,args=(tmp_path,2))
+        thread.start()
+        wait(lambda:keyboard.pending is not None)
+        keyboard.handle_pedal(side)
+        thread.join(2)
+        assert not thread.is_alive()
+        saved=sorted(tmp_path.glob('text_annotation*.json'))
+        assert len(saved)==(1 if side=='left' else 2)
+        assert json.loads(saved[-1].read_text())['text']==expected
+        assert not any(event.is_set() for event in events.values())
+
+
+def test_stop_input_freezes_camera_before_capture_loop_exits(tmp_path):
+    lines=queue.Queue(); events={'s':threading.Event()}; calls=[]
+    def read():
+        value=lines.get()
+        if value is None:raise EOFError
+        return value
+    keyboard=m.CaptureKeyboard(events,input_fn=read,output=lambda _s:None,
+                               on_stop=lambda:calls.append('freeze')).start()
+    try:
+        keyboard.handle_pedal('right')
+        assert events['s'].is_set() and calls==['freeze']
+        events['s'].clear()
+        lines.put('s');wait(events['s'].is_set);wait(lambda:len(calls)==2)
+        thread=threading.Thread(target=keyboard.annotate,args=(tmp_path,1))
+        thread.start();wait(lambda:keyboard.pending is not None)
+        keyboard.handle_pedal('right')
+        thread.join(2)
+        assert len(calls)==2  # Annotation pedal is text, not another stop.
+    finally:
+        lines.put(None);keyboard.close()
+
+
 @pytest.mark.parametrize('close_keyboard', [False, True])
 def test_exit_with_open_stdin_does_not_abort(close_keyboard):
     # Keep stdin open while the main thread exits, matching q/Ctrl-C or a

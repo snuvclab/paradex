@@ -40,6 +40,50 @@ def test_hand_command_rate_limiter_can_be_explicitly_disabled():
     assert limiter.is_due(10.0001)
 
 
+def test_capture_initializes_allegro_output_speed_once_from_named_feedback():
+    session = capture_module.CaptureSession(allegro_hand_speed_rad_s=0.5)
+    calls = []
+
+    class Allegro:
+        def get_data(self):
+            return {"is_connected": True, "qpos": np.arange(16) / 20,
+                    "joint_names": tuple(reversed(capture_module.ALLEGRO_V5_DRIVER_JOINT_NAMES))}
+
+        def set_command_slew_rate(self, speed, *, initial_action):
+            calls.append(("limit", speed, initial_action.copy()))
+
+        def move(self, action):
+            calls.append(("move", action.copy()))
+
+    allegro = Allegro()
+    inspire = FakeHand()
+    commands = [(inspire, np.ones(6), "inspire_dftp"),
+                (allegro, np.zeros(16), "allegro_v5")]
+    # No valid feedback must not seed or issue an Allegro command.
+    feedback = allegro.get_data
+    allegro.get_data = lambda: {"is_connected": False}
+    session._move_hands_if_due(commands)
+    assert not calls
+    allegro.get_data = feedback
+    session._move_hands_if_due(commands, command_allowed=lambda: False)
+    assert not calls
+    session._move_hands_if_due(commands)
+    session._move_hands_if_due(commands)
+    assert [call[0] for call in calls] == ["limit", "move", "move"]
+    assert calls[0][1] == 0.5
+    np.testing.assert_array_equal(calls[0][2], np.arange(16)[::-1] / 20)
+    assert len(inspire.moves) == 3
+    np.testing.assert_array_equal(
+        session._last_allegro_command_targets[id(allegro)], np.zeros(16),
+    )
+
+
+@pytest.mark.parametrize("speed", [0, -1, np.nan, np.inf])
+def test_capture_rejects_invalid_allegro_joint_speed_before_opening_hardware(speed):
+    with pytest.raises(ValueError, match="allegro_hand_speed_rad_s"):
+        capture_module.CaptureSession(allegro_hand_speed_rad_s=speed)
+
+
 def test_allegro_teleop_diagnostic_keeps_manus_command_and_feedback_aligned(tmp_path):
     path = tmp_path / "allegro_diagnostic.npz"
     logger = capture_module._AllegroTeleopDiagnosticLogger(path)
@@ -62,6 +106,7 @@ def test_allegro_teleop_diagnostic_keeps_manus_command_and_feedback_aligned(tmp_
         feedback={
             "qpos": action + 2.0,
             "action": action + 3.0,
+            "published_action": action + 4.0,
             "joint_names": [f"joint_{index}_0" for index in range(16)],
             "is_connected": True,
             "tactile": [7, 9],
@@ -75,6 +120,7 @@ def test_allegro_teleop_diagnostic_keeps_manus_command_and_feedback_aligned(tmp_
         np.testing.assert_array_equal(saved["retargeter_action"][0], action)
         np.testing.assert_array_equal(saved["controller_target"][0], action + 1.0)
         np.testing.assert_array_equal(saved["feedback_qpos"][0], action + 2.0)
+        np.testing.assert_array_equal(saved["feedback_published_action"][0], action + 4.0)
         assert saved["feedback_joint_names"].tolist() == [
             f"joint_{index}_0" for index in range(16)
         ]
@@ -156,8 +202,9 @@ def test_missing_allegro_feedback_is_reported_until_commands_can_resume(monkeypa
     assert "/right/allegroHand_0/joint_states" in output
 
 
-def test_ui_aligned_allegro_pause_holds_current_feedback_not_prior_manus_target(
-    monkeypatch,
+@pytest.mark.parametrize("has_prior_target", [False, True])
+def test_ui_aligned_allegro_pause_keeps_last_command_or_initial_feedback(
+    monkeypatch, has_prior_target,
 ):
     monkeypatch.setattr(capture_module.chime, "warning", lambda **_kwargs: None)
     monkeypatch.setattr(capture_module.chime, "success", lambda **_kwargs: None)
@@ -201,11 +248,18 @@ def test_ui_aligned_allegro_pause_holds_current_feedback_not_prior_manus_target(
     session.hand_name = "allegro_v5"
     session.retargetor = Retargetor()
     session.teleop_name = "vive"
+    session.teleop_control_mode = "split"
     session.save_path = None
+    prior_target = feedback_target + 0.2
+    if has_prior_target:
+        session._last_allegro_command_targets = {id(session.hand): prior_target.copy()}
 
     assert session.teleop(session_events=events, state_policy="keyboard_control") == "exit"
-    assert len(session.hand.moves) == 1
-    np.testing.assert_array_equal(session.hand.moves[0], feedback_target)
+    assert session.hand.moves
+    for action in session.hand.moves:
+        np.testing.assert_array_equal(
+            action, prior_target if has_prior_target else feedback_target,
+        )
 
 
 class FakeHand:

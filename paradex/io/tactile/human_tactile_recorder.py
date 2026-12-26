@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 import time
 from collections import deque
 from threading import Event, Lock, Thread
@@ -8,6 +9,31 @@ import numpy as np
 
 
 HUMAN_TACTILE_NUM_CHANNELS = 26
+
+# Only one program can read the serial port, so every sample is also copied to
+# this local UDP address for src/util/tactile_monitor.py.
+MONITOR_ADDRESS = ("127.0.0.1", 17326)
+
+
+class MonitorTap:
+    """Best-effort copy of samples to the monitor; it never blocks or raises."""
+
+    def __init__(self, address=MONITOR_ADDRESS):
+        self.address = address
+        try:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.sock.setblocking(False)
+        except OSError:
+            self.sock = None
+
+    def send(self, timestamp, sample, save_path=None):
+        if self.sock is None:
+            return
+        try:
+            packet = {"t": timestamp, "x": sample, "rec": None if save_path is None else str(save_path)}
+            self.sock.sendto(json.dumps(packet).encode(), self.address)
+        except (OSError, TypeError, ValueError):
+            pass
 
 
 class HumanTactileRecorder:
@@ -46,6 +72,7 @@ class HumanTactileRecorder:
         self.latest_timestamp = None
         self.latest_sample = None
         self.latest_sample_id = 0
+        self.monitor_tap = MonitorTap()
 
         self.plot_enabled = False
         self.plt = None
@@ -254,8 +281,11 @@ class HumanTactileRecorder:
                         self.data["time"].append(timestamp)
                         self.data["tactile"].append(sample)
 
+            self.monitor_tap.send(timestamp, sample, self.save_path)
+
     def _parse_line(self, line):
-        sample = [int(value) for value in line.split(",")]
+        fields = line.split(",") if "," in line else line.split()
+        sample = [int(value) for value in fields]
         if len(sample) != self.num_channels:
             raise ValueError(
                 f"Expected {self.num_channels} tactile values, received {len(sample)}."

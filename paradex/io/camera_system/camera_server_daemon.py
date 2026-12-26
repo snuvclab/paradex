@@ -6,6 +6,7 @@ import threading
 import time
 import traceback
 import json
+import socket
 import struct
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Optional
@@ -14,6 +15,11 @@ from urllib.parse import parse_qs, unquote, urlparse
 import zmq
 
 from paradex.io.camera_system.camera_loader import CameraLoader
+
+
+# /stream_small and /frame_small: how long a request waits for the first
+# tracker JPEG (the branch only encodes while a client is connected).
+TRACKER_FIRST_FRAME_TIMEOUT_S = 1.0
 
 
 class camera_server_daemon:
@@ -35,6 +41,7 @@ class camera_server_daemon:
         self.backend = backend
         self._loader_factory = loader_factory or self._make_loader_factory(backend)
         self.camera_loader = loader if loader is not None else self._loader_factory()
+        self._camera_inventory = None
 
         self.ping_port = 5480
         self.monitor_port = 5481
@@ -86,8 +93,85 @@ class camera_server_daemon:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _serve_tracker_stream(self, path, stream):
+                """Opt-in downscaled tracker JPEGs (PARADEX_TRACKER_STREAM_WIDTH).
+
+                ``/stream_small/<serial>?max_fps=`` has /stream's framing and
+                semantics; ``/frame_small/<serial>`` returns one JPEG with
+                X-Frame-Id.  Frame ids equal /stream's for the same frame.
+                """
+
+                prefix = "/stream_small/" if stream else "/frame_small/"
+                serial = unquote(path[len(prefix) :])
+                interval = 0.0
+                if stream:
+                    try:
+                        max_fps = float(parse_qs(urlparse(self.path).query).get("max_fps", ["30"])[0])
+                        if not 0 < max_fps <= 30:
+                            raise ValueError("out of range")
+                    except (ValueError, TypeError):
+                        self._send_json(400, {"error": "max_fps must be in (0, 30]"})
+                        return
+                    interval = 1.0 / max_fps
+                loader = daemon.camera_loader
+                client = getattr(loader, "tracker_stream_client", None)
+                if client is None or daemon._tracker_stream_info() is None:
+                    self._send_json(404, {"error": "tracker stream disabled", "serial": serial})
+                    return
+                with client(serial) as wait_frame:
+                    frame = None
+                    if wait_frame is not None:
+                        frame = wait_frame(None, TRACKER_FIRST_FRAME_TIMEOUT_S)
+                    if frame is None:
+                        self._send_json(404, {"error": "frame unavailable", "serial": serial})
+                        return
+                    if not stream:
+                        _seq, frame_id, jpeg = frame
+                        self.send_response(200)
+                        self.send_header("Content-Type", "image/jpeg")
+                        self.send_header("Content-Length", str(len(jpeg)))
+                        self.send_header("X-Frame-Id", str(frame_id))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(jpeg)
+                        return
+                    self.connection.settimeout(2.0)
+                    try:
+                        # One write per frame and no Nagle delay on its tail.
+                        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    except (OSError, AttributeError):
+                        pass
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("X-Stream-Format", "frame-id:u64,send-monotonic-ns:u64,jpeg-size:u32;network-order")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    next_send = 0.0
+                    last_seq = None
+                    try:
+                        while not daemon._shutdown_event.is_set() and daemon.camera_loader is loader:
+                            if frame is None:
+                                remaining = next_send - time.monotonic()
+                                if remaining > 0:
+                                    daemon._shutdown_event.wait(min(remaining, 0.05))
+                                    continue
+                                frame = wait_frame(last_seq, 0.05)
+                                if frame is None:
+                                    continue
+                            last_seq, frame_id, jpeg = frame
+                            frame = None
+                            self.wfile.write(struct.pack("!QQI", int(frame_id), time.monotonic_ns(), len(jpeg)) + jpeg)
+                            next_send = time.monotonic() + interval
+                    except (OSError, TimeoutError):
+                        # Disconnected/slow clients must not block camera capture.
+                        pass
+                    self.close_connection = True
+
             def do_GET(self):
                 path = urlparse(self.path).path
+                if path.startswith("/stream_small/") or path.startswith("/frame_small/"):
+                    self._serve_tracker_stream(path, path.startswith("/stream_small/"))
+                    return
                 if path.startswith("/stream/"):
                     try:
                         max_fps = float(parse_qs(urlparse(self.path).query).get("max_fps", ["30"])[0])
@@ -143,6 +227,7 @@ class camera_server_daemon:
                             "backend": daemon.backend,
                             "state": daemon.state,
                             "cameras": daemon.camera_loader.get_status_list(),
+                            "tracker_stream": daemon._tracker_stream_info(),
                         },
                     )
                     return
@@ -195,6 +280,24 @@ class camera_server_daemon:
         normalized = self.backend.lower().replace("_", "-")
         return normalized in ("aravis", "aravis-gstreamer")
 
+    def _tracker_stream_info(self):
+        """/cameras' ``tracker_stream`` field: None unless the opt-in stream is on."""
+
+        if not self._uses_aravis_backend():
+            return None
+        size_fn = getattr(self.camera_loader, "tracker_stream_size", None)
+        size = size_fn() if size_fn is not None else None
+        if size is None:
+            return None
+        settings = getattr(self.camera_loader, "settings", None)
+        return {
+            "width": int(size[0]),
+            "height": int(size[1]),
+            "jpeg_quality": getattr(settings, "tracker_stream_jpeg_quality", None),
+            "stream": "/stream_small/<serial>",
+            "frame": "/frame_small/<serial>",
+        }
+
     def _start_idle_stream(self):
         """Keep Aravis frames available on the HTTP port between sessions."""
 
@@ -215,9 +318,45 @@ class camera_server_daemon:
         self.camera_loader.stop()
         self._idle_stream_active = False
 
+    def _release_controller(self):
+        # A preflight-only session still owns the controller but never
+        # replaced the idle preview pipeline. Keep that stream running.
+        with self._camera_lock:
+            try:
+                if not self._idle_stream_active:
+                    self.camera_loader.stop()
+            finally:
+                self.current_controller = None
+            self._restore_session_cameras()
+            self._start_idle_stream()
+            self.state = "idle"
+
+    def _select_session_cameras(self, excluded_cameras):
+        """Select loaded cameras after stopping streams; preserve them for restore."""
+        if self._camera_inventory is None:
+            if not excluded_cameras:
+                return
+            self._camera_inventory = list(zip(
+                self.camera_loader.camera_names, self.camera_loader.cameralist
+            ))
+        excluded = {str(serial) for serial in excluded_cameras}
+        selected = [(name, camera) for name, camera in self._camera_inventory
+                    if str(name) not in excluded]
+        if not selected:
+            raise ValueError("No cameras remain on this PC after exclusions")
+        self.camera_loader.camera_names = [name for name, _ in selected]
+        self.camera_loader.cameralist = [camera for _, camera in selected]
+
+    def _restore_session_cameras(self):
+        if self._camera_inventory is not None:
+            self.camera_loader.camera_names = [name for name, _ in self._camera_inventory]
+            self.camera_loader.cameralist = [camera for _, camera in self._camera_inventory]
+            self._camera_inventory = None
+
     def reload_cameras(self):
         with self._camera_lock:
             self._stop_idle_stream()
+            self._restore_session_cameras()
             self.camera_loader.end()
             time.sleep(1)
             self.camera_loader = self._loader_factory()
@@ -234,6 +373,7 @@ class camera_server_daemon:
             self._shutdown_event.set()
             try:
                 with self._camera_lock:
+                    self._restore_session_cameras()
                     self.camera_loader.end()
             except Exception:
                 print("[Error] Camera cleanup failed during shutdown:")
@@ -297,25 +437,38 @@ class camera_server_daemon:
 
         if action == "register":
             self.current_controller = controller_name
-            return {"status": "ok", "msg": "registered", "backend": self.backend}
+            return {"status": "ok", "msg": "registered", "backend": self.backend,
+                    "camera_exclusion_supported": True}
         if self.current_controller is None:
             return {"status": "error", "msg": "no active controller"}
 
         try:
+            if action == "preflight":
+                from paradex.io.camera_system.camera_preflight import local_check
+                with self._camera_lock:
+                    return local_check(self.camera_loader, self._idle_stream_active)
             if action == "prepare":
                 self.state = "preparing"
                 with self._camera_lock:
                     self._stop_idle_stream()
+                    self._select_session_cameras(cmd.get("excluded_cameras", []))
                     prepare = getattr(self.camera_loader, "prepare", None)
+                    warmup = cmd.get("warmup_frames", 0)
+                    if warmup and (warmup != 5 or prepare is None or cmd.get("mode") != "video" or not cmd.get("syncMode")):
+                        raise ValueError("Unsupported synchronized video warmup")
                     if prepare is not None:
                         prepare(
                             cmd.get("mode"),
                             cmd.get("syncMode"),
                             cmd.get("save_path"),
                             cmd.get("fps", 30),
+                            **({"warmup_frames": warmup} if warmup else {}),
                         )
                 self.state = "prepared"
-                return {"status": "ok", "msg": "prepared"}
+                reply = {"status": "ok", "msg": "prepared"}
+                if warmup:
+                    reply["warmup_frames"] = warmup
+                return reply
             if action == "start":
                 self.state = "starting"
                 with self._camera_lock:
@@ -338,8 +491,12 @@ class camera_server_daemon:
                 self.state = "stopping"
                 with self._camera_lock:
                     self.camera_loader.stop()
+                    self._idle_stream_active = False
                 self.state = "idle"
-                return {"status": "ok", "msg": "stopped"}
+                reply = {"status": "ok", "msg": "stopped"}
+                if cmd.get("frame_report"):
+                    reply["cameras"] = self.camera_loader.get_status_list()
+                return reply
             if action == "snapshot":
                 with self._camera_lock:
                     self.camera_loader.save_snapshot(cmd.get("save_path"))
@@ -355,15 +512,13 @@ class camera_server_daemon:
                         abort()
                     else:
                         self.camera_loader.stop()
+                    self._idle_stream_active = False
+                    self._restore_session_cameras()
                     self._start_idle_stream()
                 self.state = "idle"
                 return {"status": "ok", "msg": "aborted"}
             if action == "end":
-                with self._camera_lock:
-                    self.camera_loader.stop()
-                    self.current_controller = None
-                    self._start_idle_stream()
-                self.state = "idle"
+                self._release_controller()
                 return {"status": "ok", "msg": "ended"}
             if action == "heartbeat":
                 errors = self.camera_loader.get_all_errors()
@@ -404,20 +559,13 @@ class camera_server_daemon:
                         break
                     if self.current_controller is not None:
                         try:
-                            with self._camera_lock:
-                                self.camera_loader.stop()
-                        except Exception:
-                            traceback.print_exc()
-                        self.current_controller = None
-                        try:
-                            with self._camera_lock:
-                                self._start_idle_stream()
+                            self._release_controller()
                         except Exception:
                             traceback.print_exc()
                             self.state = "error"
                             continue
                         self.state = "idle"
-                        print("[Error] Command socket timeout. Camera loader stopped and controller released.")
+                        print("[Error] Command socket timeout. Controller released.")
                 except Exception as exc:
                     if self._shutdown_event.is_set():
                         break

@@ -55,6 +55,31 @@ class _Configured(Exception):
         self.kwargs = kwargs
 
 
+def test_allegro_speed_defaults_to_two_radians_per_second(monkeypatch):
+    assert _configure(monkeypatch)["allegro_hand_speed_rad_s"] == 2.0
+
+
+@pytest.mark.parametrize("flag", ["--allegro-hand-speed", "--hand-speed"])
+def test_allegro_speed_can_be_lowered(monkeypatch, flag):
+    assert _configure(monkeypatch, flag, "0.25")["allegro_hand_speed_rad_s"] == 0.25
+
+
+@pytest.mark.parametrize("speed", ["0", "-1", "nan", "inf"])
+def test_invalid_allegro_speed_is_rejected(monkeypatch, speed):
+    with pytest.raises(SystemExit):
+        _configure(monkeypatch, "--allegro-hand-speed", speed)
+
+
+def test_allegro_speed_is_not_applied_to_inspire(monkeypatch):
+    assert _configure(monkeypatch, "--hand", "inspire_dftp")["allegro_hand_speed_rad_s"] is None
+
+
+def test_allegro_speed_is_forwarded_for_mixed_bimanual(monkeypatch):
+    config = _configure(monkeypatch, "--hand-side", "bimanual", "--hand-left", "inspire_dftp",
+                        "--hand-right", "allegro_v5")
+    assert config["allegro_hand_speed_rad_s"] == 2.0
+
+
 @pytest.mark.parametrize("side", ["right", "bimanual"])
 def test_hand_none_disables_manus_gesture_control(monkeypatch, side):
     config = _configure(monkeypatch, "--hand", "None", "--hand-side", side)
@@ -76,7 +101,8 @@ def _configure(monkeypatch, *options, network_info=None):
         "paradex.utils.path": {"shared_dir": "/unused"},
         "paradex.utils.file_io": {"find_latest_index": lambda *_args: 0},
         "paradex.dataset_acqusition.text_annotation": {
-            "CaptureKeyboard": lambda *_args: SimpleNamespace(start=lambda: None, close=lambda: None),
+            "CaptureKeyboard": lambda *_args: SimpleNamespace(start=lambda: None, close=lambda: None,
+                                                               handle_pedal=lambda side: None),
         },
         "paradex.utils.system": {
             "get_pc_list": lambda: [],
@@ -87,6 +113,7 @@ def _configure(monkeypatch, *options, network_info=None):
         },
         "paradex.io.streamdeck_pedal": {
             "MiddlePedalState": lambda: SimpleNamespace(close=lambda: None),
+            "SoloPedalState": lambda on_press: SimpleNamespace(close=lambda: None, get_state=lambda: 1),
         },
     }
     for name, attributes in stub_modules.items():
@@ -319,3 +346,35 @@ def test_august_18_allegro_mode_is_forwarded_in_mixed_bimanual(monkeypatch):
 @pytest.mark.parametrize("options,expected", [((), "linear"), (("--allegro-thumb-distal-mapping", "sine"), "sine")])
 def test_allegro_thumb_distal_mapping_is_forwarded(monkeypatch, options, expected):
     assert _configure(monkeypatch, *options)["allegro_thumb_distal_mapping"] == expected
+
+
+def test_saved_allegro_calibration_is_capture_default(monkeypatch):
+    config = _configure(monkeypatch)
+    assert config["allegro_retarget"] == "calibrated"
+    assert config["allegro_calibration"] is None
+
+
+def test_saved_allegro_calibration_path_is_forwarded(monkeypatch):
+    config = _configure(monkeypatch, "--allegro-calibration", "/custom/anchors.json")
+    assert config["allegro_retarget"] == "calibrated"
+    assert config["allegro_calibration"] == "/custom/anchors.json"
+
+
+def test_original_allegro_direct_remains_selectable(monkeypatch):
+    assert _configure(monkeypatch, "--allegro-retarget", "direct")["allegro_retarget"] == "direct"
+
+
+def test_saved_inspire_calibration_is_capture_default(monkeypatch):
+    config = _configure(monkeypatch, "--hand", "inspire_dftp", "--hand-side", "left")
+    assert config["inspire_retarget"] == "calibrated"
+    assert config["inspire_calibration"] is None
+
+
+def test_inspire_calibration_root_is_forwarded(monkeypatch):
+    config = _configure(monkeypatch, "--inspire-calibration", "/custom/inspire-poses")
+    assert config["inspire_calibration"] == "/custom/inspire-poses"
+
+
+@pytest.mark.parametrize("mode", ["manus", "dexpilot"])
+def test_original_inspire_modes_remain_selectable(monkeypatch, mode):
+    assert _configure(monkeypatch, "--inspire-retarget", mode)["inspire_retarget"] == mode

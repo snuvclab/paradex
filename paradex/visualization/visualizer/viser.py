@@ -30,6 +30,7 @@ class ViserViewer():
         show_player=True,
         server_host="0.0.0.0",
         server_port=8080,
+        load_saved_view_on_connect=True,
     ):
         self.frame_nodes: dict[str, viser.FrameHandle] = {}
 
@@ -44,6 +45,7 @@ class ViserViewer():
         self.num_frames = 0
         self.server_host = str(server_host)
         self.server_port = int(server_port)
+        self.load_saved_view_on_connect = bool(load_saved_view_on_connect)
 
         self.load_server()
         self.add_lights()
@@ -70,11 +72,17 @@ class ViserViewer():
 
         @self.server.on_client_connect
         def _(client: viser.ClientHandle) -> None:
+            # Hand previews use a 1 mm near plane. Snapshot once: another
+            # connect callback may focus the camera while these controls load.
+            near = float(client.camera.near)
+            far = float(client.camera.far)
             near_slider = client.gui.add_slider(
-                "Near", min=0.01, max=10.0, step=0.001, initial_value=client.camera.near
+                "Near", min=min(0.001, near), max=max(10.0, near),
+                step=0.001, initial_value=near,
             )
             far_slider = client.gui.add_slider(
-                "Far", min=1, max=1000.0, step=0.001, initial_value=client.camera.far
+                "Far", min=min(1.0, far), max=max(1000.0, far),
+                step=0.001, initial_value=far,
             )
 
             @near_slider.on_update
@@ -85,7 +93,8 @@ class ViserViewer():
             def _(_) -> None:
                 client.camera.far = far_slider.value
 
-            self.load_saved_view(client, verbose=False)
+            if self.load_saved_view_on_connect:
+                self.load_saved_view(client, verbose=False)
 
     def _get_active_client(self, event=None) -> Optional[viser.ClientHandle]:
         event_client = getattr(event, "client", None)

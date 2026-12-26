@@ -32,15 +32,17 @@ class remote_camera_controller:
     HEARTBEAT_INTERVAL_SECONDS = 0.5
     HEARTBEAT_RESPONSE_SECONDS = 2.0
 
-    def __init__(self, name, pc_list=None):
+    def __init__(self, name, pc_list=None, excluded_cameras=None):
         self.name = "{}_{}".format(name, datetime.now().strftime("%Y%m%d_%H%M%S"))
         self.pc_list = get_pc_list() if pc_list is None else pc_list
+        self.excluded_cameras = sorted(str(serial) for serial in (excluded_cameras or []))
 
         self.ping_port = 5480
         self.command_port = 5482
         self.connection_port = 5483
 
         self.exit_event = threading.Event()
+        self.warmup_frames = 0
         self.start_event = threading.Event()
         self.prepare_event = threading.Event()
         self.stop_event = threading.Event()
@@ -112,6 +114,17 @@ class remote_camera_controller:
             responses = self.register()
             failures = self._failed_responses(responses)
             if not failures:
+                if self.excluded_cameras:
+                    unsupported = [
+                        pc for pc, reply in responses.items()
+                        if not reply.get("camera_exclusion_supported", False)
+                    ]
+                    if unsupported:
+                        self.send_command({"action": "end"})
+                        raise RemoteCameraControllerError(
+                            "Camera exclusion requires updated server_daemon.py on: "
+                            + ", ".join(unsupported)
+                        )
                 return
             retryable = all(
                 message.startswith(("no response", "send failed", "receive failed"))
@@ -347,7 +360,15 @@ class remote_camera_controller:
                 raise RemoteCameraControllerError(self._command_error)
             return dict(self._last_response)
 
-    def start(self, mode, syncMode, save_path=None, fps=30):
+    def preflight(self):
+        from paradex.io.camera_system.camera_preflight import summarize
+        from paradex.utils.system import get_camera_list
+        self._wait_until_initialized()
+        result = self.send_command({"action": "preflight"}, timeout_seconds=5)
+        return summarize(result, {pc: get_camera_list(pc) for pc in self.pc_list}, self.excluded_cameras)
+
+    def start(self, mode, syncMode, save_path=None, fps=30, warmup_frames=0):
+        self.warmup_frames = warmup_frames
         self.mode = mode
         self.syncMode = syncMode
         self.save_path = save_path
@@ -356,7 +377,10 @@ class remote_camera_controller:
         # aravissrc enters PLAYING.  ACTIVATE is then a short global barrier;
         # CaptureSession enables UTG only after it completes.
         try:
-            self._request(self.prepare_event)
+            prepared = self._request(self.prepare_event)
+            if warmup_frames and (not prepared or any(
+                    reply.get("warmup_frames") != warmup_frames for reply in prepared.values())):
+                raise RemoteCameraControllerError("Camera daemon warmup mismatch. Restart all capture agents.")
             return self._request(self.start_event)
         except Exception:
             try:
@@ -422,6 +446,7 @@ class remote_camera_controller:
                         "syncMode": self.syncMode,
                         "save_path": self.save_path,
                         "fps": self.fps,
+                        "excluded_cameras": self.excluded_cameras,
                     }
                     self.start_event.clear()
                 elif self.prepare_event.is_set():
@@ -432,11 +457,16 @@ class remote_camera_controller:
                         "syncMode": self.syncMode,
                         "save_path": self.save_path,
                         "fps": self.fps,
+                        "excluded_cameras": self.excluded_cameras,
                     }
+                    if self.warmup_frames:
+                        command["warmup_frames"] = self.warmup_frames
                     self.prepare_event.clear()
                 elif self.stop_event.is_set():
                     action = "stop"
                     command = {"action": action}
+                    if self.warmup_frames:
+                        command["frame_report"] = True
                     self.stop_event.clear()
                 elif self.snapshot_event.is_set():
                     action = "snapshot"

@@ -168,3 +168,21 @@ class LeftRightPedalState(MiddlePedalState):
         if left == right:
             return 0
         return 1 if left else -1
+
+
+class SoloPedalState(MiddlePedalState):
+    """Emit one capture/annotation action on each outer pedal press."""
+
+    LEFT_KEY = 0
+    RIGHT_KEY = 2
+
+    def __init__(self, on_press, *args, **kwargs):
+        self._on_press = on_press
+        kwargs.setdefault('verbose', False)
+        super().__init__(*args, **kwargs)
+
+    def _on_key_change(self, device, key, pressed):
+        if key == self.MIDDLE_KEY:
+            super()._on_key_change(device, key, pressed)
+        elif pressed and self._connected.is_set() and key in (self.LEFT_KEY, self.RIGHT_KEY):
+            self._on_press('left' if key == self.LEFT_KEY else 'right')
