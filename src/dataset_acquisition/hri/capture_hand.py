@@ -4,6 +4,12 @@ import argparse
 from threading import Event
 import time
 
+import sys
+from pathlib import Path
+
+# Prefer this checkout over the original editable install on mainpc.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
 from paradex.utils.file_io import find_latest_index
 from paradex.utils.path import shared_dir
 from paradex.dataset_acqusition.capture import CaptureSession

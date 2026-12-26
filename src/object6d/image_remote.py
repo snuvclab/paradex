@@ -4,6 +4,12 @@ import argparse
 import os
 import datetime
 
+import sys
+from pathlib import Path
+
+# Prefer this checkout over the original editable install on mainpc.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from paradex.io.camera_system.remote_camera_controller import remote_camera_controller
 
 from paradex.utils.keyboard_listener import listen_keyboard
@@ -34,8 +40,7 @@ try:
         save_current_camparam(os.path.join(shared_dir, args.save_path, date_str))
         save_current_C2R(os.path.join(shared_dir, args.save_path, date_str))
         print(f"Capturing image to {args.save_path}/{date_str}")
-        rcc.start("image", False, f'shared_data/{args.save_path}/{date_str}/raw')
-        rcc.stop()
+        rcc.snapshot(f'shared_data/{args.save_path}/{date_str}/raw')
         save_event.clear()
         
 finally:

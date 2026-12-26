@@ -48,8 +48,7 @@ def photo(controller, relative, output, cancelled):
         health = controller.preflight()
         if cancelled():
             raise InterruptedError("Cancelled before exposure")
-        controller.start("image", False, f"shared_data/{relative}/raw")
-        controller.stop()
+        controller.snapshot(f"shared_data/{relative}/raw")
     finally:
         controller.end()
     images = output / "raw" / "images"

@@ -42,3 +42,38 @@ def test_successful_connection_still_releases_camera(monkeypatch):
     monitor.end()
     assert released == [True]
     assert not monitor.capture_thread.is_alive()
+
+
+def test_stop_collects_last_inflight_trigger(monkeypatch, tmp_path):
+    import numpy as np
+    from threading import Event
+    entered, release = Event(), Event()
+
+    class Camera:
+        def start(self):
+            self.frames = iter([1, 2, 3, None])
+
+        def get_timestamp(self, timeout_ms):
+            entered.set()
+            assert release.wait(2)
+            frame = next(self.frames)
+            if frame:
+                return {"frameID": frame, "pc_time": frame / 30}
+
+        def stop(self):
+            pass
+
+        release = stop
+
+    monkeypatch.setattr(aravis_timestamp, "load_timestamp_monitor", lambda _: Camera())
+    monitor = timestamp_monitor.TimestampMonitor(name="test")
+    try:
+        monitor.start(tmp_path, warmup_frames=1)
+        assert entered.wait(2)
+        monitor.event["start"].clear()
+        release.set()
+        assert monitor.event["stop"].wait(2)
+        assert np.load(tmp_path / "hardware_frame_id.npy").tolist() == [2, 3]
+    finally:
+        release.set()
+        monitor.end()

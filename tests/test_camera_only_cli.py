@@ -31,8 +31,7 @@ def test_photo(tmp_path):
     (folder / "123.png").write_bytes(b"test")
     capture.photo(controller, "capture/foo/0", tmp_path, lambda: False)
     assert controller.method_calls == [
-        call.preflight(), call.start("image", False, "shared_data/capture/foo/0/raw"),
-        call.stop(), call.end(),
+        call.preflight(), call.snapshot("shared_data/capture/foo/0/raw"), call.end(),
     ]
 
 

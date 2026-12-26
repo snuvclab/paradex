@@ -127,9 +127,22 @@ class TimestampMonitor():
 
         self.event["acquisition"].set()
                 
-        while self.event["start"].is_set() and not self.event["exit"].is_set():
+        # UTG is stopped before stop(). A final triggered frame may still be
+        # in flight or queued behind the frame currently being processed.
+        drain_until = None
+        while not self.event["exit"].is_set():
+            draining = not self.event["start"].is_set()
+            if draining:
+                if not save_timestamps or self.type != "aravis":
+                    break
+                if drain_until is None:
+                    drain_until = time.monotonic() + 0.3
+                if time.monotonic() >= drain_until:
+                    break
             try:
-                frame_data = self.camera.get_timestamp(timeout_ms=500)
+                frame_data = self.camera.get_timestamp(timeout_ms=100 if draining else 500)
+                if draining and frame_data is None:
+                    break
                 if frame_data is None:
                     continue
                 self.last_frame_id = frame_data["frameID"]
