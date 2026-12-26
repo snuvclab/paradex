@@ -112,7 +112,8 @@ def test_invalid_pedal_state_is_rejected(setup_single, bad):
 def test_capture_robot_cli_routes_pedal_and_left_glove_requirement(monkeypatch, pedal):
     import atexit
     from paradex.io import streamdeck_pedal
-    from paradex.utils import keyboard_listener, system, file_io
+    from paradex.utils import system, file_io
+    from paradex.dataset_acqusition.text_annotation import CaptureKeyboard
     seen = {}
     class Pedal:
         def __init__(self):
@@ -133,7 +134,7 @@ def test_capture_robot_cli_routes_pedal_and_left_glove_requirement(monkeypatch, 
             seen['session_closed'] = True
     monkeypatch.setattr(capture_module, 'CaptureSession', Session)
     monkeypatch.setattr(streamdeck_pedal, 'MiddlePedalState', Pedal)
-    monkeypatch.setattr(keyboard_listener, 'listen_keyboard', lambda *a, **k: None)
+    monkeypatch.setattr(CaptureKeyboard, '_run', lambda self: self._stop_event.wait(timeout=2))
     monkeypatch.setattr(system, 'get_pc_list', lambda: [])
     monkeypatch.setattr(file_io, 'find_latest_index', lambda *a: 0)
     monkeypatch.setattr(atexit, 'register', lambda f: f)
