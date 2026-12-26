@@ -67,3 +67,12 @@ python "$cli" --robot allegro --config trial.yaml --set retargeting.command_rate
 robots/는 장비별 옵션을 기존 CaptureSession 인자로 변환한다. cli.py가 장치 수명과 정리를 관리하고
 input_control.py, preview.py, recorder.py가 각각 입력, 시각화, 회차 관리를 맡는다.
 실시간 제어는 기존 capture.py에, 텍스트 주석은 text_annotation.py에 있다.
+
+## 회차별 설정 기록
+
+`capture_robot.py`는 녹화 시작 요청 시 해당 회차 폴더에 두 파일을 먼저 기록한다.
+기존 번호의 폴더가 이미 있거나 기록에 실패하면 덮어쓰지 않고 녹화 전에 중단한다.
+시작 중 실패해도 두 파일은 남을 수 있으므로 영상 저장 완료 여부는 별도로 확인한다.
+
+- `capture_config.yaml`의 arguments는 프리셋, 사용자 YAML, --set, CLI를 병합한 값이다. hands는 좌우 손 선택, middle_pedal은 실제 가운데 페달 사용 여부, session은 이벤트 객체를 제외한 CaptureSession 생성 인자다. 이 파일은 실험 기록용이며 --config 입력 스키마와 다르다.
+- `capture_metadata.json`은 Python 실행 파일과 스크립트를 포함한 argv, 복사용 command, 작업 경로, Git 커밋·브랜치·수정 여부, 요청 시각, 이름과 회차 번호를 담는다. --dynamic-name으로 바꾼 이름은 회차마다 갱신하며 argv는 최초 명령 그대로 유지한다.

@@ -128,7 +128,22 @@ def test_dynamic_episode_loop(monkeypatch, tmp_path):
     monkeypatch.setattr(recorder, "check_episode", check)
     (tmp_path / "capture/trial/second/4").mkdir(parents=True)
     refresh = Mock()
-    recorder.run(session, args, hands, reader, events, {}, refresh, tmp_path)
+    from paradex.dataset_acqusition.robot_capture.metadata import CaptureRecord
+    import yaml
+
+    argv = ["--name", "first", "--dynamic-name", "--capture_root", "trial"]
+    record = CaptureRecord(args, hands, cli.session_options(args, hands), argv)
+    recorder.run(session, args, hands, reader, events, {}, refresh, tmp_path, record)
+    for name, index in (("first", 0), ("second", 5)):
+        episode = tmp_path / "capture/trial" / name / str(index)
+        config = yaml.safe_load((episode / "capture_config.yaml").read_text())
+        info = json.loads((episode / "capture_metadata.json").read_text())
+        assert config["arguments"]["name"] == info["name"] == name
+        assert info["argv"][2:] == argv and info["episode"] == index
+        assert config["session"]["hand_command_rate_hz"] == 30
+        assert config["session"]["tactile"] is True
+        with pytest.raises(FileExistsError):
+            record.save(episode, name, index)
     assert session.start.call_args_list == [
         call("capture/trial/first/0"),
         call("capture/trial/second/5"),
@@ -147,3 +162,36 @@ def test_finish_on_error():
     with pytest.raises(RuntimeError):
         cli.finish(session)
     session.end.assert_called_once()
+
+
+def test_record_keeps_exact_cli_and_merged_settings(tmp_path):
+    import yaml
+    from paradex.dataset_acqusition.robot_capture.metadata import CaptureRecord
+
+    path = tmp_path / "my config.yaml"
+    path.write_text("control: {pedal: true}\nretargeting: {command_rate_hz: 20}\n")
+    argv = [
+        "--robot",
+        "allegro",
+        "--config",
+        str(path),
+        "--name",
+        "테스트 1",
+        "--set",
+        "retargeting.command_rate_hz=50",
+        "--allegro-command-rate-hz",
+        "60",
+        "--allegro-teleop-log",
+        "test.npz",
+    ]
+    args, hands = parse(argv)
+    record = CaptureRecord(args, hands, cli.session_options(args, hands), argv)
+    path.unlink()
+    record.save(tmp_path / "0", args.name, 0)
+    config = yaml.safe_load((tmp_path / "0/capture_config.yaml").read_text())
+    metadata = json.loads((tmp_path / "0/capture_metadata.json").read_text())
+    assert config["middle_pedal"] is True
+    assert config["session"]["hand_command_rate_hz"] == 60
+    assert config["session"]["allegro_teleop_diagnostic_path"] == "test.npz"
+    assert metadata["argv"][2:] == argv
+    assert metadata["name"] == "테스트 1"

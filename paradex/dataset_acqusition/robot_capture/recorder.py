@@ -32,7 +32,7 @@ def check_episode(episode_abs_path, args, active_hands):
         )
 
 
-def run(cs, args, hands, reader, events, providers, refresh, shared_dir):
+def run(cs, args, hands, reader, events, providers, refresh, shared_dir, record):
     from paradex.utils.file_io import find_latest_index
 
     def latest(group):
@@ -59,6 +59,7 @@ def run(cs, args, hands, reader, events, providers, refresh, shared_dir):
         absolute = os.path.join(shared_dir, relative)
         print("Prepare to record new session:", name, "episode:", index)
         events["stop"].clear()  # Ignore a stop pressed before recording.
+        record.save(absolute, name, index)
         cs.start(relative)
         print("Starting new recording session:", name)
         print("Capturing index:", index)

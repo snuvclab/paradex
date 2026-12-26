@@ -13,6 +13,7 @@
 | 로봇 촬영 | `src/dataset_acquisition/hri/capture_robot.py` | [프리셋과 사용법](docs/manual/robot-capture.md), [MANUS 및 VIVE](docs/manual/vive-manus-receiver.md), [페달과 Allegro](docs/manual/allegro_v5_manus_vive.md), [양손 배선](docs/manual/inspire-bimanual-wiring.md) |
 | 카메라 단독 사진·영상 | `src/camera/capture.py` | [사용법](#카메라-단독-촬영) |
 | 단발 RGB 및 C2R | `src/object6d/image_remote.py` | `src/validate/robot/validate_c2r.py` |
+| 보정 상태 확인 | `src/calibration/extrinsic/check.py` | [ChArUco 검사와 판정 기준](docs/manual/check-calibration.md) |
 | 보정 | `src/calibration/{intrinsic,extrinsic,handeye/xarm,allinone}` | PySpin 보정 및 복구 도구는 유지 |
 | NAS 큐 | `src/util/upload_video/process.py` | [서비스와 큐](src/util/upload_video/UPLOAD_QUEUE.md), [검증과 SSD 정리](docs/manual/safe-video-upload.md) |
 

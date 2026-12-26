@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 import json
+import sys
 
 from . import input_control, preview, recorder
 from .config import parse
@@ -71,6 +72,7 @@ def main(argv=None):
         )
         return
 
+    from .metadata import CaptureRecord
     from ..capture import CaptureSession
     from paradex.utils.path import shared_dir
 
@@ -84,6 +86,7 @@ def main(argv=None):
                     "Terminal input closed before the initial capture name was entered."
                 )
         options = session_options(args, hands)
+        record = CaptureRecord(args, hands, options, sys.argv[1:] if argv is None else argv)
         providers = input_control.pedal_providers(stack, args, reader)
         if options["hand_kwargs"]:
             print("Inspire Modbus TCP:", options["hand_kwargs"])
@@ -98,7 +101,9 @@ def main(argv=None):
             )
         refresh = preview.start(stack, args, session, options["camera_pc_list"])
         try:
-            recorder.run(session, args, hands, reader, events, providers, refresh, shared_dir)
+            recorder.run(
+                session, args, hands, reader, events, providers, refresh, shared_dir, record
+            )
         except KeyboardInterrupt:
             events["exit"].set()
         finally:

@@ -132,3 +132,48 @@ def test_temporary_capture_uses_existing_saved_observation_format(
 
     validate_module._remove_temp_path(validation_root, validation_root)
     assert not validation_root.exists()
+
+
+def test_board_check_detects_shift_and_skips_missing(tmp_path, monkeypatch):
+    from src.calibration.extrinsic import check
+
+    intrinsics, calibrated = _camera_parameters([-1, -0.5, 0, 0.5, 1])
+    points = np.array([[i / 20, j / 20, 4] for i in range(4) for j in range(4)])
+    observations = _observations(points, intrinsics, calibrated)
+    for serial in observations:
+        (tmp_path / (serial + ".png")).touch()
+    monkeypatch.setattr(check, "observe", lambda p, *_: ("DETECTED", observations[p.stem]))
+    result = check.evaluate([tmp_path], intrinsics, calibrated, 2, 8)
+    assert result["verdict"] == "PASS"
+    observations["cam4"]["corners"][:, 1] += 20
+    result = check.evaluate([tmp_path], intrinsics, calibrated, 2, 8)
+    assert result["verdict"] == "CHECK"
+    assert result["cameras"]["cam4"]["median"] > 19
+    (tmp_path / "cam4.png").unlink()
+    result = check.evaluate([tmp_path], intrinsics, calibrated, 2, 8, expected=["cam4"])
+    assert result["verdict"] == "INCONCLUSIVE"
+    assert result["cameras"]["cam4"]["reason"] == "MISSING_IMAGE"
+
+
+def test_board_check_no_board_cannot_pass(tmp_path, monkeypatch):
+    from src.calibration.extrinsic import check
+
+    intrinsics, calibrated = _camera_parameters([-1, 0, 1])
+    for serial in calibrated:
+        (tmp_path / (serial + ".png")).touch()
+    monkeypatch.setattr(check, "observe", lambda *_: ("NO_BOARD", None))
+    result = check.evaluate([tmp_path], intrinsics, calibrated, 2, 8)
+    assert result["verdict"] == "INCONCLUSIVE"
+    assert all(row["reason"] == "NO_BOARD" for row in result["cameras"].values())
+
+
+def test_latest_board_reference_ignores_incomplete_directories(tmp_path, monkeypatch):
+    from src.calibration.extrinsic import check
+
+    monkeypatch.setattr(check, "cam_param_dir", str(tmp_path))
+    for name in ["20260101_000000", "20260201_000000", "backup"]:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "intrinsics.json").touch()
+        if name != "20260201_000000":
+            (tmp_path / name / "extrinsics.json").touch()
+    assert check.latest() == "20260101_000000"
