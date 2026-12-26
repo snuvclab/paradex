@@ -11,12 +11,29 @@
 | 원격 뷰어 | `src/camera/live_viewer.py` | [단일 화면과 그리드](docs/manual/camera-live-viewer.md) |
 | 사람 손 촬영 | `src/dataset_acquisition/hri/capture_hand.py` | [텍스트 기록](docs/manual/capture-text-annotation.md) |
 | 로봇 촬영 | `src/dataset_acquisition/hri/capture_robot.py` | [MANUS 및 VIVE](docs/manual/vive-manus-receiver.md), [페달과 Allegro](docs/manual/allegro_v5_manus_vive.md), [양손 배선](docs/manual/inspire-bimanual-wiring.md) |
+| 카메라 단독 사진·영상 | `src/camera/capture.py` | [사용법](#카메라-단독-촬영) |
 | 단발 RGB 및 C2R | `src/object6d/image_remote.py` | `src/validate/robot/validate_c2r.py` |
 | 보정 | `src/calibration/{intrinsic,extrinsic,handeye/xarm,allinone}` | PySpin 보정 및 복구 도구는 유지 |
 | NAS 큐 | `src/util/upload_video/process.py` | [서비스와 큐](src/util/upload_video/UPLOAD_QUEUE.md), [검증과 SSD 정리](docs/manual/safe-video-upload.md) |
 
 xArm, Allegro V5, Wuji, Inspire DFTP 및 F1 경로를 포함한다. 입력은 MANUS·VIVE와 키보드·페달을 사용한다.
 Allegro의 기본 30 Hz는 명령 갱신 빈도다. 관절 속도 제한으로 해석하면 안 된다.
+
+## 카메라 단독 촬영
+
+mainpc에서 robot 환경과 capture PC 데몬을 준비한다. 다른 촬영 세션이 종료된 뒤 저장소 루트에서 아래 명령 중 하나를 실행한다. 로봇, MANUS, VIVE, 페달은 필요 없다.
+
+```bash
+python src/camera/capture.py image
+python src/camera/capture.py video --duration 10
+python src/camera/capture.py video --capture_root my_dataset --name scene1
+```
+
+- 실행 즉시 한 회차를 시작한다. `--dry-run`은 저장 예정 경로만 표시한다.
+- 사진은 카메라당 한 장씩 NAS의 `~/shared_data/capture/camera_only/image/<번호>/raw/images/<시리얼>.png`에 저장한다. 하드웨어 동기 없이 JPEG를 디코딩해 PNG로 저장한다.
+- 영상은 기존 CaptureSession의 30 Hz 동기 촬영을 사용한다. 시작 검증 후 지정 시간 동안 녹화하므로 실제 길이는 조금 다를 수 있다. 시간을 생략하면 Enter 또는 Ctrl+C로 저장하고 종료한다.
+- 기본 영상 메타데이터 경로는 `~/shared_data/capture/camera_only/video/<번호>/`다. 영상은 SSD에 기록한 뒤 업로드 큐에서 별도로 전송한다. 두 모드 모두 cam_param과 C2R.npy를 저장한다.
+- 시작 실패 시에도 진단을 위해 생성된 폴더는 남긴다. 같은 이름으로 다시 실행하면 다음 번호를 쓴다.
 
 ## 환경과 전환
 
