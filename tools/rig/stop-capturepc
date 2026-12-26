@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Gracefully stop six camera daemons; refuse busy or unverified camera state."""
+import argparse
+import concurrent.futures
+import json
+from pathlib import Path
+import subprocess
+
+REMOTE = r'''
+import fcntl,json,os,signal,time,urllib.request
+from pathlib import Path
+apply_stop=APPLY_STOP
+home=Path.home()
+def find():
+ result=[]
+ for p in Path('/proc').iterdir():
+  if not p.name.isdigit():continue
+  try:
+   a=[x.decode() for x in (p/'cmdline').read_bytes().split(b'\0') if x]
+   if a and Path(a[0]).name.startswith('python') and any(x.endswith('src/camera/server_daemon.py') for x in a[1:]):result.append(int(p.name))
+  except (OSError,UnicodeError):pass
+ return result
+
+def inspect():
+ pids=find()
+ if not pids:return {'host':home.name,'status':'not running','pids':[],'safe_to_stop':True}
+ try:
+  opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+  with opener.open('http://127.0.0.1:5484/cameras',timeout=3) as response:data=json.load(response)
+  camera_states=[str(c.get('state','')).upper() for c in data.get('cameras',[])]
+  import zmq
+  with zmq.Context.instance().socket(zmq.SUB) as sub:
+   sub.setsockopt(zmq.LINGER,0)
+   sub.setsockopt(zmq.RCVTIMEO,2500)
+   sub.setsockopt(zmq.SUBSCRIBE,b'')
+   sub.connect('tcp://127.0.0.1:5481')
+   info=sub.recv_json()
+  def idle(c):
+   return (not c.get("save_path") and not c.get("syncMode")
+           and c.get("mode")=="stream" and c.get("state")=="CAPTURING")
+  safe=(len(pids)==1 and data.get("state")=="idle" and info.get("controller")=="None"
+        and all(snapshot["cameras"] and all(map(idle,snapshot["cameras"])) for snapshot in (data,info)))
+  return {'host':home.name,'status':'running','pids':pids,'controller':info.get('controller'),'daemon_state':data.get('state'),'camera_states':camera_states,'safe_to_stop':safe}
+ except Exception as exc:
+  return {'host':home.name,'status':'state unavailable','pids':pids,'safe_to_stop':False,'error':str(exc)}
+
+state=home/'.local/state/paradex/camera-startup';state.mkdir(parents=True,exist_ok=True)
+with (state/'launch.lock').open('a') as lock:
+ fcntl.flock(lock,fcntl.LOCK_EX)
+ result=inspect()
+ if apply_stop and not result['safe_to_stop']:
+  print(json.dumps(result));raise SystemExit(2)
+ if apply_stop and result['pids']:
+  original=set(result['pids'])
+  for pid in original:
+   if pid in find():os.kill(pid,signal.SIGTERM)
+  deadline=time.monotonic()+25
+  while time.monotonic()<deadline and original.intersection(find()):time.sleep(.2)
+  remaining=sorted(original.intersection(find()))
+  result.update(status='stop timed out' if remaining else 'stopped',remaining_pids=remaining)
+  (state/'last-stop.json').write_text(json.dumps(dict(result,stopped_at=time.time()),indent=2)+'\n')
+  print(json.dumps(result));raise SystemExit(1 if remaining else 0)
+ print(json.dumps(result))
+'''
+
+HOSTS=['capture'+str(n) for n in (12,13,14,15,16,18)]
+def main():
+ parser=argparse.ArgumentParser(description=__doc__)
+ parser.add_argument('--status',action='store_true',help='Read current daemon state only')
+ parser.add_argument('--dry-run',action='store_true',help='Print targets without connecting')
+ args=parser.parse_args()
+ config=json.loads((Path.home()/'paradex/system/current/pc.json').read_text())
+ if args.dry_run:
+  for host in HOSTS:print(host+': check idle, then SIGTERM only python src/camera/server_daemon.py via '+host+'@'+config[host]['ip']+':77')
+  return 0
+ def work(host,apply_stop):
+  try:
+   r=subprocess.run(['ssh','-p','77','-o','BatchMode=yes','-o','ConnectTimeout=8',host+'@'+config[host]['ip'],'~/anaconda3/envs/flir_env/bin/python','-'],input=REMOTE.replace('APPLY_STOP',repr(apply_stop)),text=True,capture_output=True,timeout=45)
+   if r.returncode: return dict(host=host,safe_to_stop=False,error=r.stdout.strip() or r.stderr.strip(),exit_code=r.returncode)
+   return json.loads(r.stdout)
+  except Exception as exc:return dict(host=host,safe_to_stop=False,error=str(exc))
+ with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+  checks=list(pool.map(lambda host:work(host,False),HOSTS))
+ for result in checks:print(json.dumps(result),flush=True)
+ if args.status:return int(any('error' in result for result in checks))
+ if not all(result.get('safe_to_stop') for result in checks):
+  print('REFUSED: a PC is busy or its state could not be verified; no stop signals sent.',flush=True)
+  return 1
+ with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+  results=list(pool.map(lambda host:work(host,True),HOSTS))
+ for result in results:print(json.dumps(result),flush=True)
+ return int(any('error' in result or result.get('remaining_pids') for result in results))
+if __name__=='__main__':raise SystemExit(main())

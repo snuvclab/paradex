@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Stage one shallow rig/paradex1 checkout per host before stopping any preview."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import datetime
+import fcntl
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess as sp
+import tempfile
+import time
+import urllib.request
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+HOME = Path.home()
+STATE = HOME / ".local/state/paradex/deploy"
+SOURCE = ROOT / "system/paradex1"
+HOSTS = ["capture" + str(i) for i in (12, 13, 14, 15, 16, 18)]
+BRANCH = "rig/paradex1"
+TAG = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+SSH = ["ssh", "-oBatchMode=yes", "-oConnectTimeout=6", "-oServerAliveInterval=10"]
+FILES = ["pc.json", "camera.json", "charuco_info.json", "network.capture.json", "optional_cameras.json"]
+
+
+def run(*args, **kwargs):
+    return sp.check_output(args, text=True, timeout=360, **kwargs).strip()
+
+
+def git(*args):
+    return run("git", "-C", ROOT, *args)
+
+
+def remote(host, action):
+    result = run(*SSH, host, "~/anaconda3/envs/flir_env/bin/python", "-B", "-", action, TAG, host,
+                 input=(HERE / "host.py").read_text())
+    return json.loads(result) if result else None
+
+
+def parallel(fn):
+    with ThreadPoolExecutor(6) as pool:
+        return dict(zip(HOSTS, pool.map(fn, HOSTS)))
+
+
+def guard():
+    status = [json.loads(s) for s in run(HERE / "stop-capturepc", "--status").splitlines()]
+    if {s["host"] for s in status} != set(HOSTS) or not all(s["safe_to_stop"] for s in status):
+        raise RuntimeError("Controller busy or status unknown. Finish all sessions first.")
+    running = [bool(s["pids"]) for s in status]
+    if any(running) and not all(running):
+        raise RuntimeError("Mixed daemon states. Start all six or stop all six first.")
+    return all(running)
+
+
+def cameras(host):
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+            "http://%s:5484/cameras" % pcs[host]["ip"], timeout=4) as response:
+        data = json.load(response)
+    return {row["name"]: row["frame_count"] for row in data["cameras"]}
+
+
+def verify_streams(before):
+    deadline = time.monotonic() + 25
+    while True:
+        first = parallel(cameras)
+        time.sleep(0.5)
+        second = parallel(cameras)
+        failures = []
+        for host in HOSTS:
+            configured = set(pcs[host]["cam_list"])
+            needed = (configured - optional) | (set(before[host]) & configured)
+            if (not second[host] or not needed <= second[host].keys() <= configured or
+                    any(count <= first[host].get(serial, count) for serial, count in second[host].items())):
+                failures.append(host)
+        if not failures:
+            print("Live cameras:", {h: len(v) for h, v in second.items()})
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Missing or stalled cameras: " + str(failures))
+
+
+def fingerprint(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def main():
+    global pcs, optional
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Report drift only")
+    parser.add_argument("--bootstrap", action="store_true", help="Archive legacy paraoffice-vive checkouts on initial migration")
+    args = parser.parse_args()
+    STATE.mkdir(parents=True, exist_ok=True)
+    lock = (STATE / "deploy.lock").open("a")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if git("branch", "--show-current") != BRANCH:
+        raise RuntimeError("Wrong source branch")
+    allowed = {"system/paradex1/" + f for f in FILES}
+    status = sp.check_output(["git", "-C", ROOT, "status", "--porcelain", "-uall"], text=True)
+    if any(line[3:] not in allowed for line in status.splitlines()):
+        raise RuntimeError("Commit code changes before deploying")
+    pcs, gains, _, network, exceptions = [json.loads((SOURCE / f).read_text()) for f in FILES]
+    optional = set(exceptions)
+    if set(pcs) != set(HOSTS) or not network or not gains:
+        raise RuntimeError("Invalid rig configuration")
+    serials = [s for pc in pcs.values() for s in pc["cam_list"]]
+    if not optional <= set(serials) or len(set(serials)) != len(serials):
+        raise RuntimeError("Invalid camera assignments")
+    for h in HOSTS:
+        if not pcs[h]["cam_list"] or pcs[h]["ip"] != "192.168.0." + h[7:]:
+            raise RuntimeError("Check SSH and control IP mapping for " + h)
+    expected = dict(branch=BRANCH, head=git("rev-parse", "HEAD"), dirty=False,
+                    config=[fingerprint(SOURCE / f) for f in FILES])
+    running = guard()
+    original = parallel(lambda h: remote(h, "check"))
+    for h, info in original.items():
+        print(h, info["branch"], info["head"][:10], "OK" if info == expected else "update required", flush=True)
+        if info["branch"] != BRANCH or info["dirty"]:
+            if not (args.bootstrap and info["branch"] == "paraoffice-vive"):
+                raise RuntimeError("Unexpected branch or local edits on " + h)
+    targets = {}
+    for root in (HOME / "paradex", ROOT):
+        for f in FILES[:3]:
+            targets[root / "system/current" / f] = SOURCE / f
+    targets[HOME / ".config/paradex/optional_cameras.json"] = SOURCE / FILES[-1]
+    changes = {p: s for p, s in targets.items() if p.read_bytes() != s.read_bytes()}
+    if changes:
+        print("Main config changes:", *changes)
+    if args.check or (not changes and all(v == expected for v in original.values())):
+        return
+    before = parallel(cameras) if running else None
+    backup = STATE / TAG
+    backup.mkdir()
+    print("Release:", TAG, flush=True)
+    (backup / "hosts.json").write_text(json.dumps(original, indent=2))
+    for i, path in enumerate(changes):
+        shutil.copy2(path, backup / str(i))
+    (backup / "main.json").write_text(json.dumps(list(map(str, changes))))
+    with tempfile.TemporaryDirectory(dir=STATE) as tmp:
+        tree = Path(tmp) / "next"
+        run("git", "clone", "-q", "--depth=1", "--single-branch", "--branch", BRANCH, ROOT.as_uri(), tree)
+        run("git", "-C", tree, "remote", "set-url", "origin", "https://github.com/snuvclab/paradex.git")
+        current = tree / "system/current"
+        current.mkdir()
+        for name in FILES[:-1]:
+            shutil.copyfile(SOURCE / name, current / name.replace(".capture", ""))
+        shutil.copyfile(SOURCE / FILES[-1], Path(tmp) / "optional.json")
+
+        def stage(h):
+            remote(h, "prepare")
+            run("rsync", "-a", "-e", " ".join(SSH), tmp + "/", h + ":.local/state/paradex/releases/" + TAG + "/")
+            if remote(h, "verify") != expected:
+                raise RuntimeError("Verification failed on " + h)
+            print(h, "staged", flush=True)
+
+        parallel(stage)
+    if (parallel(lambda h: remote(h, "check")) != original or guard() != running or
+            [fingerprint(SOURCE / f) for f in FILES] != expected["config"]):
+        raise RuntimeError("State changed during preparation")
+    switched = False
+    try:
+        if running:
+            print(run(HERE / "stop-capturepc"))
+        switched = True
+        parallel(lambda h: remote(h, "switch"))
+        for path, source in changes.items():
+            tmp = path.with_name(path.name + "." + TAG)
+            shutil.copyfile(source, tmp)
+            tmp.replace(path)
+        if any(v != expected for v in parallel(lambda h: remote(h, "check")).values()):
+            raise RuntimeError("Unexpected deployed version")
+        if running:
+            print(run(HERE / "start-capturepc"))
+            verify_streams(before)
+    except BaseException:
+        print("Deployment failed. Recovery tag:", TAG, flush=True)
+        if switched:
+            if running:
+                run(HERE / "stop-capturepc")
+            parallel(lambda h: remote(h, "restore"))
+            for i, path in enumerate(changes):
+                shutil.copy2(backup / str(i), path)
+        if running:
+            print(run(HERE / "start-capturepc"))
+        raise
+    print("Deployment verified:", expected["head"], TAG)
+
+
+if __name__ == "__main__":
+    main()

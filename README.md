@@ -55,3 +55,19 @@ node --test tests/test_live_viewer_grid.mjs
 PYTHONPATH="$PWD" python -m unittest discover -s tests -p 'test_aravis_tracker_stream.py'
 PYTHONPATH="$PWD" python -m unittest discover -s tests -p 'test_aravis_gstreamer_capture.py'
 ```
+
+## capture PC 배포
+
+mainpc의 temp_id 계정에서 `~/paradex-rig`의 rig/paradex1 커밋을 사용한다.
+공통 설정 원본은 `system/paradex1/{camera,pc,charuco_info,optional_cameras,network.capture}.json`이다.
+mainpc의 network.json과 각 호스트의 hecalib는 그대로 둔다.
+공통 파일 변경은 커밋 전에도 system/current와 사용자별 optional_cameras.json에 반영된다.
+코드 변경은 먼저 커밋한다. 데몬이 모두 켜져 있으면 배포 중 미리보기가 잠시 끊긴다.
+모두 꺼져 있으면 그대로 유지한다. 배포 동안 새 세션을 시작하지 않는다.
+
+- `deploy-capturepc --check`로 6대의 저장소, 설정, 업로더 잠금, 마운트와 카메라 점유를 확인한다.
+- `deploy-capturepc`로 SSH와 rsync를 사용해 Git 이력 한 단계만 포함한 체크아웃을 배포한다.
+- 각 capture PC의 기존 저장소 전체는 `~/.local/state/paradex/releases/<배포번호>/previous`에 남는다.
+  mainpc의 배포 기록은 `~/.local/state/paradex/deploy/<배포번호>`에 있다.
+- 장애 시 자동 복구를 시도한다. SSH 단절이나 촬영 점유로 복구가 중단되면 해당 배포번호의 previous와 previous.json을 확인한다.
+- 최초 이전에만 `--bootstrap`을 사용한다. 이후 로컬에서 변경한 추적 파일이 있으면 배포를 거부한다.
