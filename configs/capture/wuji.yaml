@@ -1,0 +1,4 @@
+hand:
+  type: wuji
+retargeting:
+  method: optimization

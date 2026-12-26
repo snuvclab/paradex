@@ -1,0 +1,4 @@
+hand:
+  type: inspire_dftp
+retargeting:
+  method: calibrated

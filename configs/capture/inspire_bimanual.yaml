@@ -1,0 +1,5 @@
+hand:
+  type: inspire_dftp
+  side: bimanual
+retargeting:
+  method: calibrated

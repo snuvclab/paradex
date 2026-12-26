@@ -142,7 +142,7 @@ def test_capture_robot_cli_routes_pedal_and_left_glove_requirement(monkeypatch, 
     if pedal:
         args.append('--pedal')
     monkeypatch.setattr(sys, 'argv', args)
-    runpy.run_path(str(Path(__file__).resolve().parents[1] / 'src/dataset_acquisition/hri/capture_robot.py'))
+    runpy.run_path(str(Path(__file__).resolve().parents[1] / 'src/dataset_acquisition/hri/capture_robot.py'), run_name="__main__")
     assert seen['constructor']['require_left_control'] is (not pedal)
     assert seen['teleop']['bimanual_state_provider'] is None
     if pedal:

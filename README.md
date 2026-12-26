@@ -10,7 +10,7 @@
 | 카메라 데몬 | `src/camera/server_daemon.py` | [Aravis 및 GStreamer](docs/camera/aravis_gstreamer_capture_pc.md) |
 | 원격 뷰어 | `src/camera/live_viewer.py` | [단일 화면과 그리드](docs/manual/camera-live-viewer.md) |
 | 사람 손 촬영 | `src/dataset_acquisition/hri/capture_hand.py` | [텍스트 기록](docs/manual/capture-text-annotation.md) |
-| 로봇 촬영 | `src/dataset_acquisition/hri/capture_robot.py` | [MANUS 및 VIVE](docs/manual/vive-manus-receiver.md), [페달과 Allegro](docs/manual/allegro_v5_manus_vive.md), [양손 배선](docs/manual/inspire-bimanual-wiring.md) |
+| 로봇 촬영 | `src/dataset_acquisition/hri/capture_robot.py` | [프리셋과 사용법](docs/manual/robot-capture.md), [MANUS 및 VIVE](docs/manual/vive-manus-receiver.md), [페달과 Allegro](docs/manual/allegro_v5_manus_vive.md), [양손 배선](docs/manual/inspire-bimanual-wiring.md) |
 | 카메라 단독 사진·영상 | `src/camera/capture.py` | [사용법](#카메라-단독-촬영) |
 | 단발 RGB 및 C2R | `src/object6d/image_remote.py` | `src/validate/robot/validate_c2r.py` |
 | 보정 | `src/calibration/{intrinsic,extrinsic,handeye/xarm,allinone}` | PySpin 보정 및 복구 도구는 유지 |

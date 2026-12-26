@@ -6,7 +6,6 @@ REPO_ROOT = Path(__file__).parents[1]
 CONTROLLER_PATH = (
     REPO_ROOT / "paradex" / "io" / "robot_controller" / "xarm_controller_ros.py"
 )
-CAPTURE_ROBOT_PATH = REPO_ROOT / "src" / "dataset_acquisition" / "hri" / "capture_robot.py"
 CONTROLLER_SOURCE = CONTROLLER_PATH.read_text(encoding="utf-8")
 
 
@@ -90,22 +89,7 @@ def test_capture_session_ends_ros_hands_before_arms():
 
 
 def test_capture_preview_default_is_rolled_back_to_five_hz():
-    module = ast.parse(CAPTURE_ROBOT_PATH.read_text(encoding="utf-8"))
-    matching_calls = [
-        node
-        for node in ast.walk(module)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "add_argument"
-        and node.args
-        and isinstance(node.args[0], ast.Constant)
-        and node.args[0].value == "--camera-preview-refresh-interval"
-    ]
+    from paradex.dataset_acqusition.robot_capture.config import parse
 
-    assert len(matching_calls) == 1
-    default = next(
-        keyword.value
-        for keyword in matching_calls[0].keywords
-        if keyword.arg == "default"
-    )
-    assert ast.literal_eval(default) == 0.2
+    args, _ = parse(["--dry-run", "--preview"])
+    assert args.camera_preview_refresh_interval == 0.2

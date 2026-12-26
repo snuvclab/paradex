@@ -29,7 +29,7 @@ sys.modules['numpy'] = ModuleType('numpy')
 original_import = builtins.__import__
 
 def check_import(name, *args, **kwargs):
-    if name == 'paradex.dataset_acqusition.capture':
+    if name == 'paradex.dataset_acqusition.robot_capture.cli':
         spec = importlib.util.find_spec('paradex')
         assert spec is not None, 'Local paradex package not found'
         expected = script.parents[3] / 'paradex' / '__init__.py'
@@ -112,7 +112,7 @@ def _configure(monkeypatch, *options, network_info=None):
             "InspireF1RealtimeTactilePlotter": object,
         },
         "paradex.io.streamdeck_pedal": {
-            "MiddlePedalState": lambda: SimpleNamespace(close=lambda: None),
+            "MiddlePedalState": lambda: SimpleNamespace(close=lambda: None, get_state=lambda: 1),
             "SoloPedalState": lambda on_press: SimpleNamespace(close=lambda: None, get_state=lambda: 1),
         },
     }

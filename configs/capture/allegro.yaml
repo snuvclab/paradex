@@ -1,0 +1,6 @@
+hand:
+  type: allegro_v5
+retargeting:
+  method: calibrated
+  command_rate_hz: 30
+  thumb_distal_mapping: linear

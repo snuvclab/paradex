@@ -1,0 +1,21 @@
+arm:
+  type: xarm
+  servo_api: cartesian_aa
+hand:
+  type: allegro_v5
+  side: right
+camera:
+  enabled: true
+  preview: false
+  timestamp: true
+teleop:
+  vive: true
+  smoothing_ms: 80
+  control_mode: split
+  receiver_mode: split
+control:
+  pedal: false
+  solo: false
+recording:
+  capture_root: snapgrasp
+  dynamic_name: false

@@ -10,6 +10,7 @@ extras_require = {
     # by capture-PC ForceIP recovery, so keep it out of the main-PC install.
     "aravis": ["pyroute2>=0.7"],
     "upload": ["Flask>=2.2,<4"],
+    "capture": ["PyYAML>=6,<7"],
 }
 
 setup(
