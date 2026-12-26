@@ -627,13 +627,7 @@ class CaptureSession():
 
             
         if teleop is not None:
-            if teleop == "xsens":
-                # if arm == "openarm":
-                from paradex.io.teleop.xsens.receiver import XSensReceiver
-                self.teleop_device = self._startup_call(
-                    "teleop receiver", XSensReceiver, **network_info["xsens"]["param"]
-                )
-            elif teleop == "vive":
+            if teleop == "vive":
                 from paradex.io.teleop.vive.receiver import ViveManusROSReceiver
                 self.teleop_device = self._startup_call(
                     "teleop receiver", ViveManusROSReceiver,
@@ -648,28 +642,24 @@ class CaptureSession():
             else:
                 raise ValueError(f"Unsupported teleop device: {teleop}")
 
-            # elif teleop == "occulus":
-            #     from paradex.io.teleop.oculus.receiver import OculusReceiver
-            #     self.teleop_device = OculusReceiver()
-            if arm != 'openarm':
-                self.retargetor = self._startup_call(
-                    "retargetor", Retargetor,
-                    arm_name=arm,
-                    hand_name=None if self.hand_action_provider is not None else hand,
-                    hand_side=self.hand_side,
-                    hand_name_left=self.hand_name_left,
-                    hand_name_right=self.hand_name_right,
-                    hand_scale=hand_scale,
-                    inspire_retarget=inspire_retarget,
-                    inspire_calibration=inspire_calibration,
-                    inspire_thumb_bend_weight=inspire_thumb_bend_weight,
-                    inspire_thumb_full_bend_deg=inspire_thumb_full_bend_deg,
-                    allegro_retarget=allegro_retarget,
-                    allegro_thumb_distal_mapping=allegro_thumb_distal_mapping,
-                    allegro_calibration=allegro_calibration,
-                    teleop_name=teleop,
-                )
-                self.state_extractor = HandStateExtractor()
+            self.retargetor = self._startup_call(
+                "retargetor", Retargetor,
+                arm_name=arm,
+                hand_name=None if self.hand_action_provider is not None else hand,
+                hand_side=self.hand_side,
+                hand_name_left=self.hand_name_left,
+                hand_name_right=self.hand_name_right,
+                hand_scale=hand_scale,
+                inspire_retarget=inspire_retarget,
+                inspire_calibration=inspire_calibration,
+                inspire_thumb_bend_weight=inspire_thumb_bend_weight,
+                inspire_thumb_full_bend_deg=inspire_thumb_full_bend_deg,
+                allegro_retarget=allegro_retarget,
+                allegro_thumb_distal_mapping=allegro_thumb_distal_mapping,
+                allegro_calibration=allegro_calibration,
+                teleop_name=teleop,
+            )
+            self.state_extractor = HandStateExtractor()
 
         else:
             self.teleop_device = None
@@ -880,8 +870,6 @@ class CaptureSession():
                     if self.arm is not None or self.arm_left is not None or self.arm_right is not None:
                         if self.arm_name == "xarm":
                             save_current_C2R(os.path.join(shared_dir, self.save_path))
-                        elif self.arm_name == "openarm":
-                            save_current_C2R(os.path.join(shared_dir, self.save_path), arm="openarm")
                     print("Camera calibration copied in {:.3f}s.".format(
                         time.monotonic() - calibration_save_started), flush=True)
             finally:

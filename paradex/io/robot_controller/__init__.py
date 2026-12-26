@@ -12,9 +12,7 @@ def get_arm(arm_name, **kwargs):
     if arm_name == "xarm_ik":
         from .xarm_controller_ros_ik import XArmControllerROSIK
         return XArmControllerROSIK(**{**network_info["xarm"]["param"], **kwargs})
-    if arm_name == "openarm":
-        from .openarm_state_receiver import OpenArmStateReceiver
-        return OpenArmStateReceiver()
+    raise ValueError(f"Unsupported arm: {arm_name}")
 
 def get_hand(
     hand_name,
@@ -52,13 +50,6 @@ def get_hand(
             command_enabled=command_enabled,
         )
         
-    if hand_name == "allegro":
-        from .allegro_controller_ros2 import AllegroController
-        return AllegroController(
-            **network_info[hand_name]["param"],
-            command_enabled=command_enabled,
-        )
-
     if hand_name == "allegro_v5":
         from .allegro_v5_controller_ros2 import AllegroController
         return AllegroController(
@@ -67,11 +58,6 @@ def get_hand(
             tactile=tactile,
             command_enabled=command_enabled,
         )
-
-    if hand_name == "robotiq_2f85":
-        from .robotiq_2f85_controller_ros2 import Robotiq2F85ControllerROS2
-        params = network_info.get("robotiq_2f85", {}).get("param", {})
-        return Robotiq2F85ControllerROS2(**params)
 
     if hand_name in ("wuji", "wuji_direct", "wuji_hybrid"):
         from .wuji_controller_ros2 import WujiControllerROS2
@@ -82,6 +68,4 @@ def get_hand(
             **params,
         )
 
-    if hand_name == "kistar":
-        from .kistarcontroller import KistarController
-        return KistarController()
+    raise ValueError(f"Unsupported hand: {hand_name}")

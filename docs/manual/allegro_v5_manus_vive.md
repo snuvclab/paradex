@@ -16,11 +16,7 @@ Allegro 보정의 특징 추출·보간·저장 포즈 일치 판정에서는 �
 `dexpilot`, `legacy-0818`도 별도 선택으로 유지한다.
 라이브러리 `CaptureSession`과 `Retargetor`를 직접 생성하는 호출자의 기본값은 기존 `direct`를 유지한다.
 
-`capture_robot.py`의 Allegro V5 관절 명령 속도는 기본 최대 **2.0 rad/s**로 제한한다.
-`--allegro-hand-speed 0.25` 또는 `--hand-speed 0.25`로 더 낮출 수 있다.
-처음 유효한 피드백을 받은 현재 자세에서 시작해 드라이버의 각 발행 주기에 제한을 적용한다.
-이는 `--allegro-command-rate-hz`의 목표 갱신 빈도와 별개이며, Inspire에는 적용되지 않는다.
-라이브러리 호출자는 `CaptureSession(allegro_hand_speed_rad_s=2.0)`로 명시적으로 설정할 수 있다.
+`capture_robot.py`는 `--allegro-command-rate-hz`로 새 목표 갱신 빈도를 제한한다. 기본값은 30 Hz이고 0이면 제한을 해제한다. **이 값은 관절 속도(rad/s)를 보장하지 않는다.** 촬영 CLI는 `--allegro-hand-speed`와 `--hand-speed`를 지원하지 않는다. 아래 보정 UI의 속도 옵션은 해당 도구에만 적용된다.
 
 ### 완전히 굽힌 포즈 주변의 반영
 

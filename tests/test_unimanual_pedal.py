@@ -124,6 +124,8 @@ def test_capture_robot_cli_routes_pedal_and_left_glove_requirement(monkeypatch, 
     class Session:
         def __init__(self, **kwargs):
             seen['constructor'] = kwargs
+        def freeze_recording_boundary(self):
+            seen['frozen'] = True
         def teleop(self, **kwargs):
             seen['teleop'] = kwargs
             return 'exit'

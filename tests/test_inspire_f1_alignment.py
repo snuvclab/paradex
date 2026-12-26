@@ -925,6 +925,7 @@ def test_allegro_preview_updates_the_viser_mesh_handle_not_only_urdf_state():
         name: float(index) for index, name in enumerate(ALLEGRO_URDF_JOINT_NAMES)
     }
     studio.urdf_joint_names = ALLEGRO_URDF_JOINT_NAMES
+    studio.preview_joint_contract = {n: (n, 1., 0.) for n in ALLEGRO_URDF_JOINT_NAMES}
     studio.viser_robot = ViserRobot()
 
     studio._update_robot()

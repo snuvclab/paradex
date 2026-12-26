@@ -5,10 +5,7 @@ from paradex.transforms.coordinate import DEVICE2WRIST,  DEVICE2GLOBAL
 from paradex.retargetor.hand_regargetor import (
     allegro_v5,
     inspire,
-    allegro,
     inspire_f1,
-    kistar,
-    robotiq_2f85,
     wuji,
     wuji_direct,
     wuji_hybrid,
@@ -16,11 +13,8 @@ from paradex.retargetor.hand_regargetor import (
 _HAND_RETARGETORS = {
     "inspire": inspire,
     "inspire_dftp": inspire,
-    "allegro": allegro,
     "inspire_f1": inspire_f1,
-    "kistar": kistar,
     "allegro_v5": allegro_v5,
-    "robotiq_2f85": robotiq_2f85,
     "wuji": wuji,
     "wuji_direct": wuji_direct,
     "wuji_hybrid": wuji_hybrid,

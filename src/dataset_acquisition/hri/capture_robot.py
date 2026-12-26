@@ -34,7 +34,7 @@ inspire_right_network = inspire_network.get('right', {})
 
 parser = argparse.ArgumentParser()
 
-parser.add_argument('--device', choices=['xsens', 'occulus', 'vive'], default="vive")
+parser.add_argument('--device', choices=['vive'], default="vive")
 parser.add_argument('--hand-side', choices=['right', 'left', 'bimanual'], default="right")
 parser.add_argument(
     '--pedal', action='store_true',
@@ -264,6 +264,14 @@ def _normalize_optional_name(name):
         return None
     return name
 
+
+SUPPORTED_HANDS = {"allegro_v5", "inspire", "inspire_dftp", "inspire_f1",
+                   "wuji", "wuji_direct", "wuji_hybrid", None}
+if _normalize_optional_name(args.arm) not in ("xarm", "xarm_ik", None):
+    parser.error("--arm must be xarm, xarm_ik or none")
+for selected in (args.hand, args.hand_left, args.hand_right):
+    if selected is not None and _normalize_optional_name(selected) not in SUPPORTED_HANDS:
+        parser.error(f"Unsupported hand on this rig: {selected}")
 
 args.arm = _normalize_optional_name(args.arm)
 args.hand = _normalize_optional_name(args.hand)

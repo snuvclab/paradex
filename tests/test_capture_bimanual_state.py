@@ -40,8 +40,8 @@ def test_hand_command_rate_limiter_can_be_explicitly_disabled():
     assert limiter.is_due(10.0001)
 
 
-def test_capture_initializes_allegro_output_speed_once_from_named_feedback():
-    session = capture_module.CaptureSession(allegro_hand_speed_rad_s=0.5)
+def test_capture_waits_for_named_feedback_and_obeys_command_gate():
+    session = capture_module.CaptureSession(camera=False, arm=None, hand=None, teleop=None)
     calls = []
 
     class Allegro:
@@ -69,19 +69,14 @@ def test_capture_initializes_allegro_output_speed_once_from_named_feedback():
     assert not calls
     session._move_hands_if_due(commands)
     session._move_hands_if_due(commands)
-    assert [call[0] for call in calls] == ["limit", "move", "move"]
-    assert calls[0][1] == 0.5
-    np.testing.assert_array_equal(calls[0][2], np.arange(16)[::-1] / 20)
+    assert [call[0] for call in calls] == ["move", "move"]
     assert len(inspire.moves) == 3
-    np.testing.assert_array_equal(
-        session._last_allegro_command_targets[id(allegro)], np.zeros(16),
-    )
 
 
-@pytest.mark.parametrize("speed", [0, -1, np.nan, np.inf])
-def test_capture_rejects_invalid_allegro_joint_speed_before_opening_hardware(speed):
-    with pytest.raises(ValueError, match="allegro_hand_speed_rad_s"):
-        capture_module.CaptureSession(allegro_hand_speed_rad_s=speed)
+@pytest.mark.parametrize("rate", [0, -1, np.nan, np.inf])
+def test_invalid_target_frequency_is_rejected(rate):
+    with pytest.raises(ValueError, match="hand_command_rate_hz"):
+        capture_module.CaptureSession(camera=False, arm=None, hand=None, teleop=None, hand_command_rate_hz=rate)
 
 
 def test_allegro_teleop_diagnostic_keeps_manus_command_and_feedback_aligned(tmp_path):
@@ -203,7 +198,7 @@ def test_missing_allegro_feedback_is_reported_until_commands_can_resume(monkeypa
 
 
 @pytest.mark.parametrize("has_prior_target", [False, True])
-def test_ui_aligned_allegro_pause_keeps_last_command_or_initial_feedback(
+def test_ui_aligned_allegro_pause_holds_measured_position(
     monkeypatch, has_prior_target,
 ):
     monkeypatch.setattr(capture_module.chime, "warning", lambda **_kwargs: None)
@@ -258,7 +253,7 @@ def test_ui_aligned_allegro_pause_keeps_last_command_or_initial_feedback(
     assert session.hand.moves
     for action in session.hand.moves:
         np.testing.assert_array_equal(
-            action, prior_target if has_prior_target else feedback_target,
+            action, feedback_target,
         )
 
 

@@ -55,29 +55,29 @@ class _Configured(Exception):
         self.kwargs = kwargs
 
 
-def test_allegro_speed_defaults_to_two_radians_per_second(monkeypatch):
-    assert _configure(monkeypatch)["allegro_hand_speed_rad_s"] == 2.0
-
-
 @pytest.mark.parametrize("flag", ["--allegro-hand-speed", "--hand-speed"])
-def test_allegro_speed_can_be_lowered(monkeypatch, flag):
-    assert _configure(monkeypatch, flag, "0.25")["allegro_hand_speed_rad_s"] == 0.25
-
-
-@pytest.mark.parametrize("speed", ["0", "-1", "nan", "inf"])
-def test_invalid_allegro_speed_is_rejected(monkeypatch, speed):
+def test_unsupported_speed_option_is_rejected(monkeypatch, flag):
     with pytest.raises(SystemExit):
-        _configure(monkeypatch, "--allegro-hand-speed", speed)
+        _configure(monkeypatch, flag, "0.25")
 
 
-def test_allegro_speed_is_not_applied_to_inspire(monkeypatch):
-    assert _configure(monkeypatch, "--hand", "inspire_dftp")["allegro_hand_speed_rad_s"] is None
+@pytest.mark.parametrize("options, expected", [
+    (("--hand", "inspire_dftp"), None),
+    (("--hand", "wuji"), None),
+    (("--hand-side", "bimanual", "--hand-left", "inspire_dftp", "--hand-right", "allegro_v5"), 20.0),
+])
+def test_allegro_target_frequency(monkeypatch, options, expected):
+    config = _configure(monkeypatch, *options, "--allegro-command-rate-hz", "20")
+    assert config["hand_command_rate_hz"] == expected
 
 
-def test_allegro_speed_is_forwarded_for_mixed_bimanual(monkeypatch):
-    config = _configure(monkeypatch, "--hand-side", "bimanual", "--hand-left", "inspire_dftp",
-                        "--hand-right", "allegro_v5")
-    assert config["allegro_hand_speed_rad_s"] == 2.0
+@pytest.mark.parametrize("options", [
+    ("--device", "xsens"), ("--device", "occulus"), ("--arm", "openarm"),
+    ("--hand", "kistar"), ("--hand-side", "bimanual", "--hand-left", "robotiq_2f85"),
+])
+def test_unsupported_rig_options_rejected(monkeypatch, options):
+    with pytest.raises(SystemExit):
+        _configure(monkeypatch, *options)
 
 
 @pytest.mark.parametrize("side", ["right", "bimanual"])

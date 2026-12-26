@@ -289,7 +289,7 @@ class AravisCaptureTests(unittest.TestCase):
                 if self.received:
                     raise socket.timeout
                 self.received = True
-                ancillary = [(socket.IPPROTO_IP, socket.IP_PKTINFO, struct.pack("I4s4s", 17, b"\0" * 4, b"\0" * 4))]
+                ancillary = [(socket.IPPROTO_IP, getattr(socket, "IP_PKTINFO", 8), struct.pack("I4s4s", 17, b"\0" * 4, b"\0" * 4))]
                 return ack, ancillary, 0, ("169.254.36.67", 3956)
 
         fake_socket = FakeDiscoverySocket()

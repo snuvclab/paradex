@@ -92,7 +92,7 @@ EXPECTED_DISABLED_GRAPH = {'idle': {'bayer_cam-a': {'factory': 'bayer2rgb',
                                   'props': {}},
           'preview_sink_cam-a': {'factory': 'appsink',
                                  'links': [],
-                                 'props': {'drop': True,
+                                 'props': {'async': False, 'drop': True,
                                            'emit-signals': True,
                                            'max-buffers': 1,
                                            'sync': False}},
@@ -106,7 +106,7 @@ EXPECTED_DISABLED_GRAPH = {'idle': {'bayer_cam-a': {'factory': 'bayer2rgb',
                                  'props': {'max-size-buffers': 60,
                                            'max-size-bytes': 0,
                                            'max-size-time': 0}},
-          'sink_cam-a': {'factory': 'fakesink', 'links': [], 'props': {}},
+          'sink_cam-a': {'factory': 'fakesink', 'links': [], 'props': {'async': False}},
           'src_cam-a': {'factory': 'appsrc',
                         'links': ['src_cam-a:src->caps_cam-a:sink'],
                         'props': {'block': True,
@@ -164,7 +164,7 @@ EXPECTED_DISABLED_GRAPH = {'idle': {'bayer_cam-a': {'factory': 'bayer2rgb',
                                     'props': {}},
             'preview_sink_cam-a': {'factory': 'appsink',
                                    'links': [],
-                                   'props': {'drop': True,
+                                   'props': {'async': False, 'drop': True,
                                              'emit-signals': True,
                                              'max-buffers': 1,
                                              'sync': False}},
@@ -336,6 +336,7 @@ class PipelineHarness:
 
 
 @NEED_GST
+@patch.dict(os.environ, PARADEX_RECORD_CODEC="mjpeg")
 class TrackerStreamPipelineTests(unittest.TestCase):
     def test_disabled_by_default_and_graph_unchanged(self):
         with patch.dict(os.environ, {}, clear=False):
@@ -404,7 +405,7 @@ class TrackerStreamPipelineTests(unittest.TestCase):
         for frame_id, jpeg in harness.tracker:
             value, shape = jpeg_level(jpeg)
             self.assertEqual(shape, (768, 1024))
-            self.assertLess(abs(value - record[frame_id]), 3.0, frame_id)
+            self.assertLess(abs(value - level(frame_id - 1)), 3.0, frame_id)
             self.assertLess(abs(value - level(frame_id - 1)), 3.0, frame_id)
         ids = [frame_id for frame_id, _ in harness.tracker]
         self.assertEqual(ids, sorted(set(ids)))
@@ -735,7 +736,7 @@ class LocalHTTPServer:
 
 @NEED_GST
 class TrackerStreamEndToEndTests(unittest.TestCase):
-    def test_stream_small_over_http_matches_record_ids(self):
+    def test_stream_small_over_http_matches_source_without_full_jpegs(self):
         settings = AravisGStreamerSettings(tracker_stream_width=1024)
         loader = AravisGStreamerCameraLoader(
             serial_list=["cam-a"],
@@ -745,15 +746,6 @@ class TrackerStreamEndToEndTests(unittest.TestCase):
             prewarm_hardware=False,
         )
         camera = loader.cameralist[0]
-        record = {}
-        update_encoded = camera._update_encoded_frame
-
-        def record_frame(jpeg, *args, **kwargs):
-            update_encoded(jpeg, *args, **kwargs)
-            frame_id, cached = camera.get_frame()
-            record[frame_id] = jpeg_level(cached)[0]
-
-        camera._update_encoded_frame = record_frame
         server = camera_server_daemon(loader=loader, start_threads=False, preview_port=0)
         with patch("paradex.io.camera_system.camera_server_daemon.ThreadingHTTPServer", LocalHTTPServer):
             server._start_preview_server()
@@ -765,6 +757,7 @@ class TrackerStreamEndToEndTests(unittest.TestCase):
             while not stop.is_set():
                 if camera._appsrc is not None:
                     buffer = Gst.Buffer.new_allocate(None, WIDTH * HEIGHT, None)
+                    buffer.offset = index + 1
                     buffer.fill(0, bayer_frame(index))
                     camera._appsrc.emit("push-buffer", buffer)
                     index += 1
@@ -789,6 +782,7 @@ class TrackerStreamEndToEndTests(unittest.TestCase):
             while camera._tracker_clients and time.monotonic() < deadline:
                 time.sleep(0.05)  # the server notices the closed socket on its next write
             self.assertEqual(camera._tracker_clients, 0)
+            self.assertEqual(camera._full_demand.sequence, 0)
             single = urllib.request.urlopen("http://127.0.0.1:{}/frame_small/cam-a".format(port), timeout=5)
             self.assertEqual(jpeg_level(single.read())[1], (768, 1024))
             with self.assertRaises(urllib.error.HTTPError) as missing:
@@ -804,7 +798,7 @@ class TrackerStreamEndToEndTests(unittest.TestCase):
         for frame_id, jpeg in received:
             value, shape = jpeg_level(jpeg)
             self.assertEqual(shape, (768, 1024))
-            self.assertLess(abs(value - record[frame_id]), 3.0, frame_id)
+            self.assertLess(abs(value - level(frame_id - 1)), 3.0, frame_id)
 
 
 if __name__ == "__main__":
